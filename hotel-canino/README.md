@@ -51,3 +51,7 @@ Entrada e saída agora aceitam data e hora e podem ser editadas depois, inclusiv
 
 Estadias anteriores mantêm o cálculo histórico por noite até serem editadas. Campos novos são adicionados por migração sem apagar registros. Check-in/check-out mantêm o registro da ação do operador separado das datas editáveis da estadia.
 
+## Operação sem check-in/check-out
+
+A estadia usa exclusivamente as datas e horas selecionadas. A situação é calculada pelo período em horário de Brasília: futuro, em andamento ou encerrado. Não há botão nem rota de check-in/check-out. As datas podem ser corrigidas pela edição da estadia. Preços vazios assumem R$ 70 por dia e R$ 70 por noite; valores negociados preenchidos são mantidos. As quantidades cobradas continuam sendo conferidas pelo operador.
+
