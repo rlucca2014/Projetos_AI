@@ -55,3 +55,11 @@ Estadias anteriores mantêm o cálculo histórico por noite até serem editadas.
 
 A estadia usa exclusivamente as datas e horas selecionadas. A situação é calculada pelo período em horário de Brasília: futuro, em andamento ou encerrado. Não há botão nem rota de check-in/check-out. As datas podem ser corrigidas pela edição da estadia. Preços vazios assumem R$ 70 por dia e R$ 70 por noite; valores negociados preenchidos são mantidos. As quantidades cobradas continuam sendo conferidas pelo operador.
 
+## Financeiro e exportação Excel
+
+Em Relatórios e financeiro, use Dar baixa / registrar pagamento na estadia. O valor inicial quita o saldo; reduza-o para receber parcialmente. Informe data e forma de pagamento. A tela mostra totais por cliente/cão, valor pago, saldo a receber e histórico de recebimentos. O total do hotel considera todas as estadias, inclusive futuras, e não representa caixa disponível.
+
+Os recebimentos são lançamentos manuais: o sistema não cobra cartão, não transfere dinheiro nem confirma Pix automaticamente. O envio repetido do mesmo formulário não duplica o lançamento. Valores acima do saldo são bloqueados, assim como redução do total da estadia abaixo do valor já recebido. Não há estorno/exclusão de pagamentos nesta versão.
+
+Exportar para Excel (.xlsx) gera três abas: Clientes e cães, Estadias e Recebimentos, com valores numéricos em reais e filtro por cão. O arquivo é uma fotografia dos dados no momento da exportação.
+
