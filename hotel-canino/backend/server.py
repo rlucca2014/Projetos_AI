@@ -2,6 +2,8 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 import sqlite3, json, datetime, os, re
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlparse,parse_qs
+from io import BytesIO
 from contextlib import contextmanager
 ROOT=Path(__file__).resolve().parent.parent
 DB=Path(os.environ.get('HOTEL_DB_PATH', str(ROOT/'backend'/'hotel.db')))
@@ -22,9 +24,10 @@ def connect():
  if DATABASE_URL:
   with psycopg.connect(DATABASE_URL,row_factory=dict_row,connect_timeout=15) as c: yield PostgresAdapter(c)
  else:
-  c=sqlite3.connect(DB); c.row_factory=sqlite3.Row
+  c=sqlite3.connect(DB,timeout=20); c.row_factory=sqlite3.Row
   try:
-   with c: yield c
+   with c:
+    c.execute('BEGIN IMMEDIATE');yield c
   finally: c.close()
 def init():
  if not DATABASE_URL: DB.parent.mkdir(parents=True,exist_ok=True)
@@ -32,6 +35,7 @@ def init():
  with connect() as c:
   for sql in [f'CREATE TABLE IF NOT EXISTS dogs(id {identity},name TEXT NOT NULL,breed TEXT,owner TEXT NOT NULL,phone TEXT NOT NULL,tag TEXT UNIQUE,notes TEXT)',f"CREATE TABLE IF NOT EXISTS stays(id {identity},dog_id INTEGER NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'reserved',checkin TEXT,checkout TEXT,rate_cents INTEGER NOT NULL DEFAULT 11000)",f'CREATE TABLE IF NOT EXISTS events(id {identity},tag TEXT,message TEXT,created TEXT)','CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,rate_cents INTEGER NOT NULL)']:
    c.execute(sql)
+  c.execute(f'CREATE TABLE IF NOT EXISTS payments(id {identity},stay_id INTEGER NOT NULL REFERENCES stays(id),amount_cents INTEGER NOT NULL CHECK(amount_cents>0),paid_on TEXT NOT NULL,method TEXT NOT NULL,note TEXT,request_key TEXT NOT NULL UNIQUE,created TEXT NOT NULL)')
   c.execute('INSERT INTO settings(id,rate_cents) VALUES(1,11000) ON CONFLICT(id) DO NOTHING')
   if DATABASE_URL: c.execute('ALTER TABLE stays ADD COLUMN IF NOT EXISTS rate_cents INTEGER NOT NULL DEFAULT 11000')
   elif 'rate_cents' not in [r['name'] for r in c.execute('PRAGMA table_info(stays)')]: c.execute('ALTER TABLE stays ADD COLUMN rate_cents INTEGER NOT NULL DEFAULT 11000')
@@ -50,7 +54,7 @@ def cents(value):
  return int(amount*100)
 
 def state(c):
- data={k:[dict(r) for r in c.execute(q)] for k,q in {'dogs':'SELECT * FROM dogs ORDER BY id DESC','stays':'SELECT stays.*,dogs.name,dogs.owner FROM stays JOIN dogs ON dogs.id=stays.dog_id ORDER BY stays.id DESC','events':'SELECT * FROM events ORDER BY id DESC LIMIT 10'}.items()}
+ data={k:[dict(r) for r in c.execute(q)] for k,q in {'dogs':'SELECT * FROM dogs ORDER BY id DESC','stays':'SELECT stays.*,dogs.name,dogs.owner FROM stays JOIN dogs ON dogs.id=stays.dog_id ORDER BY stays.id DESC','events':'SELECT * FROM events ORDER BY id DESC LIMIT 10','payments':'SELECT * FROM payments ORDER BY id DESC'}.items()}
  data['rate_cents']=c.execute('SELECT rate_cents FROM settings WHERE id=1').fetchone()['rate_cents']
  data['storage']='postgresql' if DATABASE_URL else 'sqlite'
  local_now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3))).replace(tzinfo=None)
@@ -60,14 +64,56 @@ def state(c):
   stay['nights']=(datetime.date.fromisoformat(stay['end'][:10])-datetime.date.fromisoformat(stay['start'][:10])).days
   stay['legacy_pricing']=stay.get('day_units') is None
   stay['total_cents']=stay['nights']*stay['rate_cents'] if stay['legacy_pricing'] else stay['day_units']*stay['day_rate_cents']+stay['night_units']*stay['night_rate_cents']
+  stay['paid_cents']=sum(p['amount_cents'] for p in data['payments'] if p['stay_id']==stay['id'])
+  stay['due_cents']=max(0,stay['total_cents']-stay['paid_cents'])
+  stay['payment_status']='paid' if stay['due_cents']==0 else 'partial' if stay['paid_cents'] else 'unpaid'
+ data['finance']={'total_cents':sum(x['total_cents'] for x in data['stays']),'paid_cents':sum(x['paid_cents'] for x in data['stays']),'due_cents':sum(x['due_cents'] for x in data['stays'])}
  return data
+
+def export_excel(data,dog_id=None):
+ from openpyxl import Workbook
+ from openpyxl.styles import Font,PatternFill,Alignment
+ from openpyxl.utils import get_column_letter
+ wb=Workbook();wb.remove(wb.active)
+ stays=[s for s in data['stays'] if dog_id is None or s['dog_id']==dog_id]
+ ids={s['id']:s for s in stays}
+ groups=[]
+ for dog in data['dogs']:
+  rows=[s for s in stays if s['dog_id']==dog['id']]
+  if rows: groups.append([dog['owner'],dog['name'],sum(s['total_cents'] for s in rows)/100,sum(s['paid_cents'] for s in rows)/100,sum(s['due_cents'] for s in rows)/100])
+ def sheet(name,headers,rows,money_cols):
+  ws=wb.create_sheet(name);ws.append(headers)
+  for row in rows:
+   ws.append(row)
+   for cell in ws[ws.max_row]:
+    if isinstance(cell.value,str):cell.data_type='s'
+  for cell in ws[1]:cell.font=Font(bold=True,color='FFFFFF');cell.fill=PatternFill('solid',fgColor='2E5947')
+  ws.freeze_panes='A2';ws.auto_filter.ref=ws.dimensions
+  for col in range(1,len(headers)+1):
+   ws.column_dimensions[get_column_letter(col)].width=min(48,max(16,max(len(str(ws.cell(r,col).value or '')) for r in range(1,ws.max_row+1))+2))
+  for col in money_cols:
+   for row in range(2,ws.max_row+1):ws.cell(row,col).number_format='"R$" #,##0.00'
+  return ws
+ summary=sheet('Clientes e cães',['Cliente','Cão','Valor das estadias','Pago','A receber'],groups,[3,4,5])
+ summary.append(['TOTAL DO FILTRO','',sum(r[2] for r in groups),sum(r[3] for r in groups),sum(r[4] for r in groups)])
+ for c in summary[summary.max_row]:c.font=Font(bold=True)
+ for i in [3,4,5]:summary.cell(summary.max_row,i).number_format='"R$" #,##0.00'
+ sheet('Estadias',['ID','Cliente','Cão','Entrada','Saída','Dias','Noites','Valor do dia','Valor da noite','Total','Pago','Saldo','Pagamento','Evento'],[[s['id'],s['owner'],s['name'],s['start'],s['end'],s['day_units'] if not s['legacy_pricing'] else 0,s['night_units'] if not s['legacy_pricing'] else s['nights'],(s['day_rate_cents'] or 0)/100,(s['night_rate_cents'] if not s['legacy_pricing'] else s['rate_cents'])/100,s['total_cents']/100,s['paid_cents']/100,s['due_cents']/100,{'paid':'Pago','partial':'Parcial','unpaid':'Em aberto'}[s['payment_status']],s['event_name'] or ''] for s in stays],[8,9,10,11,12])
+ sheet('Recebimentos',['ID','Estadia','Cliente','Cão','Data','Valor recebido','Forma','Observações'],[[p['id'],p['stay_id'],ids[p['stay_id']]['owner'],ids[p['stay_id']]['name'],p['paid_on'],p['amount_cents']/100,p['method'],p['note'] or ''] for p in data['payments'] if p['stay_id'] in ids],[6])
+ output=BytesIO();wb.save(output);return output.getvalue()
 
 class Handler(SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw): super().__init__(*a,directory=str(ROOT/'frontend'),**kw)
  def send_json(self,data,status=200):
   b=json.dumps(data,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
  def do_GET(self):
-  if self.path=='/api/state':
+  if urlparse(self.path).path=='/api/export.xlsx':
+   try:
+    selected=parse_qs(urlparse(self.path).query).get('dog_id',[None])[0]
+    with connect() as c: content=export_excel(state(c),int(selected) if selected else None)
+    self.send_response(200);self.send_header('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');self.send_header('Content-Disposition','attachment; filename=Titio-Cachorrao-financeiro.xlsx');self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content)
+   except ValueError: self.send_json({'error':'Filtro inválido'},400)
+  elif self.path=='/api/state':
    with connect() as c: self.send_json(state(c))
   else: super().do_GET()
  def do_POST(self):
@@ -92,7 +138,7 @@ class Handler(SimpleHTTPRequestHandler):
      if not dog: raise ValueError('Cão não encontrado.')
      current=None
      if d.get('id'):
-      current=c.execute('SELECT * FROM stays WHERE id=?',(d['id'],)).fetchone()
+      current=c.execute('SELECT * FROM stays WHERE id=?'+(' FOR UPDATE' if DATABASE_URL else ''),(d['id'],)).fetchone()
       if not current: raise ValueError('Estadia não encontrada.')
       if int(current['dog_id'])!=int(d['dog_id']): raise ValueError('Não é possível trocar o cão de uma estadia.')
      for other in c.execute('SELECT * FROM stays WHERE dog_id=?',(d['dog_id'],)):
@@ -105,9 +151,29 @@ class Handler(SimpleHTTPRequestHandler):
       value=d.get(key,current[key] if current and current[key] is not None else default)
       if not str(value).isdigit() or int(value)>10000: raise ValueError('Informe quantidades inteiras entre zero e 10.000.')
       units.append(int(value))
+     if current:
+      paid=c.execute('SELECT COALESCE(SUM(amount_cents),0) AS paid FROM payments WHERE stay_id=?',(current['id'],)).fetchone()['paid']
+      if units[0]*day+units[1]*night<paid: raise ValueError('O total da estadia não pode ser menor que o valor já pago.')
      values=[start.isoformat(timespec='minutes'),end.isoformat(timespec='minutes'),day,night,str(d.get('event_name','')).strip()]+units
      if current: c.execute('UPDATE stays SET start=?,end=?,day_rate_cents=?,night_rate_cents=?,event_name=?,day_units=?,night_units=? WHERE id=?',values+[current['id']])
      else: c.execute('INSERT INTO stays(start,end,day_rate_cents,night_rate_cents,event_name,day_units,night_units,dog_id,rate_cents) VALUES(?,?,?,?,?,?,?,?,?)',values+[dog['id'],night])
+    elif self.path=='/api/payments':
+     stay=c.execute('SELECT * FROM stays WHERE id=?'+(' FOR UPDATE' if DATABASE_URL else ''),(d['stay_id'],)).fetchone()
+     if not stay: raise ValueError('Estadia não encontrada.')
+     key=str(d.get('request_key','')).strip()
+     if not key or len(key)>100: raise ValueError('Identificação do pagamento inválida. Reabra o formulário.')
+     existing=c.execute('SELECT * FROM payments WHERE request_key=?',(key,)).fetchone()
+     amount=cents(d['amount']);paid_on=datetime.date.fromisoformat(d['paid_on']).isoformat()
+     method=str(d.get('method','')).strip()
+     if method not in ['Pix','Dinheiro','Cartão de débito','Cartão de crédito','Transferência','Outro']: raise ValueError('Selecione a forma de pagamento.')
+     if amount<=0: raise ValueError('O pagamento deve ser maior que zero.')
+     if existing:
+      if existing['stay_id']!=stay['id'] or existing['amount_cents']!=amount or existing['paid_on']!=paid_on or existing['method']!=method: raise ValueError('Este pagamento já foi registrado com outros dados.')
+     else:
+      total=(datetime.date.fromisoformat(stay['end'][:10])-datetime.date.fromisoformat(stay['start'][:10])).days*stay['rate_cents'] if stay['day_units'] is None else stay['day_units']*stay['day_rate_cents']+stay['night_units']*stay['night_rate_cents']
+      paid=c.execute('SELECT COALESCE(SUM(amount_cents),0) AS paid FROM payments WHERE stay_id=?',(stay['id'],)).fetchone()['paid']
+      if amount>total-paid: raise ValueError('O pagamento excede o saldo desta estadia. Atualize a página e confira o valor.')
+      c.execute('INSERT INTO payments(stay_id,amount_cents,paid_on,method,note,request_key,created) VALUES(?,?,?,?,?,?,?)',(stay['id'],amount,paid_on,method,str(d.get('note','')).strip(),key,now))
     elif self.path=='/api/rate':
      try: rate=Decimal(str(d['rate']).replace(',','.'))
      except InvalidOperation: raise ValueError('Informe uma diária válida.')
