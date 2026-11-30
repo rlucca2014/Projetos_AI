@@ -53,7 +53,10 @@ def state(c):
  data={k:[dict(r) for r in c.execute(q)] for k,q in {'dogs':'SELECT * FROM dogs ORDER BY id DESC','stays':'SELECT stays.*,dogs.name,dogs.owner FROM stays JOIN dogs ON dogs.id=stays.dog_id ORDER BY stays.id DESC','events':'SELECT * FROM events ORDER BY id DESC LIMIT 10'}.items()}
  data['rate_cents']=c.execute('SELECT rate_cents FROM settings WHERE id=1').fetchone()['rate_cents']
  data['storage']='postgresql' if DATABASE_URL else 'sqlite'
+ local_now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3))).replace(tzinfo=None)
  for stay in data['stays']:
+  start=datetime.datetime.fromisoformat(stay['start']);end=datetime.datetime.fromisoformat(stay['end'])
+  stay['status']='reserved' if local_now<start else 'departed' if local_now>=end else 'present'
   stay['nights']=(datetime.date.fromisoformat(stay['end'][:10])-datetime.date.fromisoformat(stay['start'][:10])).days
   stay['legacy_pricing']=stay.get('day_units') is None
   stay['total_cents']=stay['nights']*stay['rate_cents'] if stay['legacy_pricing'] else stay['day_units']*stay['day_rate_cents']+stay['night_units']*stay['night_rate_cents']
@@ -76,7 +79,7 @@ class Handler(SimpleHTTPRequestHandler):
     if self.path=='/api/dogs':
      for f in ['name','owner','phone']:
       if not str(d.get(f,'')).strip(): raise ValueError('Preencha nome do cão, tutor e telefone.')
-     values=[str(d.get(k,'')).strip() or None for k in ['name','breed','owner','phone','tag','notes']]+[cents(d.get('day_rate','70')),cents(d.get('night_rate','70'))]
+     values=[str(d.get(k,'')).strip() or None for k in ['name','breed','owner','phone','tag','notes']]+[cents(d.get('day_rate') or '70'),cents(d.get('night_rate') or '70')]
      if d.get('id'):
       if not c.execute('SELECT id FROM dogs WHERE id=?',(d['id'],)).fetchone(): raise ValueError('Cão não encontrado.')
       c.execute('UPDATE dogs SET name=?,breed=?,owner=?,phone=?,tag=?,notes=?,day_rate_cents=?,night_rate_cents=? WHERE id=?',values+[d['id']])
@@ -94,9 +97,9 @@ class Handler(SimpleHTTPRequestHandler):
       if int(current['dog_id'])!=int(d['dog_id']): raise ValueError('Não é possível trocar o cão de uma estadia.')
      for other in c.execute('SELECT * FROM stays WHERE dog_id=?',(d['dog_id'],)):
       if current and other['id']==current['id']: continue
-      if other['status']!='departed' and datetime.datetime.fromisoformat(other['start'])<end and datetime.datetime.fromisoformat(other['end'])>start: raise ValueError('Este cão já tem uma estadia no período.')
-     day=cents(d['day_rate']) if 'day_rate' in d else (current['day_rate_cents'] if current and current['day_rate_cents'] is not None else dog['day_rate_cents'])
-     night=cents(d['night_rate']) if 'night_rate' in d else (current['night_rate_cents'] if current and current['night_rate_cents'] is not None else dog['night_rate_cents'])
+      if datetime.datetime.fromisoformat(other['start'])<end and datetime.datetime.fromisoformat(other['end'])>start: raise ValueError('Este cão já tem uma estadia no período.')
+     day=cents(d['day_rate'] or '70') if 'day_rate' in d else (current['day_rate_cents'] if current and current['day_rate_cents'] is not None else dog['day_rate_cents'])
+     night=cents(d['night_rate'] or '70') if 'night_rate' in d else (current['night_rate_cents'] if current and current['night_rate_cents'] is not None else dog['night_rate_cents'])
      units=[]
      for key,default in [('day_units',0 if current and current['day_units'] is None else 1),('night_units',max(0,(end.date()-start.date()).days) if current and current['night_units'] is None else 0)]:
       value=d.get(key,current[key] if current and current[key] is not None else default)
@@ -105,14 +108,6 @@ class Handler(SimpleHTTPRequestHandler):
      values=[start.isoformat(timespec='minutes'),end.isoformat(timespec='minutes'),day,night,str(d.get('event_name','')).strip()]+units
      if current: c.execute('UPDATE stays SET start=?,end=?,day_rate_cents=?,night_rate_cents=?,event_name=?,day_units=?,night_units=? WHERE id=?',values+[current['id']])
      else: c.execute('INSERT INTO stays(start,end,day_rate_cents,night_rate_cents,event_name,day_units,night_units,dog_id,rate_cents) VALUES(?,?,?,?,?,?,?,?,?)',values+[dog['id'],night])
-    elif self.path=='/api/transition':
-     s=c.execute('SELECT * FROM stays WHERE id=?',(d['id'],)).fetchone()
-     if not s: raise ValueError('Estadia não encontrada.')
-     if s['status']=='reserved':
-      if c.execute('SELECT id FROM stays WHERE dog_id=? AND status="present"',(s['dog_id'],)).fetchone(): raise ValueError('Este cão já está hospedado.')
-      c.execute('UPDATE stays SET status="present",checkin=? WHERE id=?',(now,s['id']))
-     elif s['status']=='present': c.execute('UPDATE stays SET status="departed",checkout=? WHERE id=?',(now,s['id']))
-     else: raise ValueError('Esta estadia já foi encerrada.')
     elif self.path=='/api/rate':
      try: rate=Decimal(str(d['rate']).replace(',','.'))
      except InvalidOperation: raise ValueError('Informe uma diária válida.')
@@ -121,7 +116,7 @@ class Handler(SimpleHTTPRequestHandler):
     elif self.path=='/api/scan':
      dog=c.execute('SELECT * FROM dogs WHERE tag=?',(d.get('tag','').strip(),)).fetchone()
      if not dog: raise ValueError('Coleira não cadastrada. Vincule o código no cadastro do cão.')
-     msg='Identificado: '+dog['name']+' · leitura simulada; confirme a operação na estadia.'
+     msg='Identificado: '+dog['name']+' · leitura simulada; período definido pelas datas da estadia.'
      c.execute('INSERT INTO events(tag,message,created) VALUES(?,?,?)',(dog['tag'],msg,now))
     else: self.send_json({'error':'Rota não encontrada'},404);return
    self.send_json({'ok':True})
