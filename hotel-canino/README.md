@@ -63,3 +63,9 @@ Os recebimentos são lançamentos manuais: o sistema não cobra cartão, não tr
 
 Exportar para Excel (.xlsx) gera três abas: Clientes e cães, Estadias e Recebimentos, com valores numéricos em reais e filtro por cão. O arquivo é uma fotografia dos dados no momento da exportação.
 
+## ADMIN — armazenamento
+
+No menu ADMIN, Extrair relatório de armazenamento consulta o banco a cada clique. PostgreSQL: tamanho do banco atual por pg_database_size, tamanho das tabelas/índices e estimativa de linhas por pg_stat_user_tables. Saldo calculado contra NEON_STORAGE_LIMIT_BYTES (padrão 1.000.000.000 bytes = 1 GB). Essa cota é configurada, não consultada na API de faturamento da Neon. O consumo oficial pode incluir outros bancos, branches e histórico. A soma das tabelas não inclui todos os catálogos internos.
+
+Em SQLite local, mede arquivo e WAL; cota de nuvem não se aplica. A área ADMIN ainda não possui autenticação ou permissões exclusivas, assim como as outras telas desta demonstração.
+
