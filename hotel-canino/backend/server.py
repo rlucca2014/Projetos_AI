@@ -70,6 +70,23 @@ def state(c):
  data['finance']={'total_cents':sum(x['total_cents'] for x in data['stays']),'paid_cents':sum(x['paid_cents'] for x in data['stays']),'due_cents':sum(x['due_cents'] for x in data['stays'])}
  return data
 
+def storage_report(c):
+ generated=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3))).isoformat(timespec='seconds')
+ if DATABASE_URL:
+  used=int(c.execute('SELECT pg_database_size(current_database()) AS bytes').fetchone()['bytes'])
+  tables=[dict(r) for r in c.execute("SELECT relname AS name,pg_total_relation_size(relid) AS total_bytes,pg_table_size(relid) AS data_bytes,pg_indexes_size(relid) AS index_bytes,n_live_tup AS estimated_rows FROM pg_stat_user_tables WHERE schemaname='public' ORDER BY pg_total_relation_size(relid) DESC")]
+  try: limit=int(os.environ.get('NEON_STORAGE_LIMIT_BYTES','1000000000'))
+  except ValueError: raise ValueError('Limite de armazenamento configurado incorretamente.')
+  if limit<=0: raise ValueError('O limite configurado deve ser maior que zero.')
+  return {'generated_at':generated,'engine':'PostgreSQL','provider':'Neon','used_bytes':used,'limit_bytes':limit,'remaining_bytes':max(0,limit-used),'over_limit_bytes':max(0,used-limit),'used_percent':round(used/limit*100,2),'limit_source':'Limite configurado no sistema: 1 GB por padrão; ajuste NEON_STORAGE_LIMIT_BYTES se o plano mudar.','measurement':'pg_database_size(current_database())','tables':tables,'note':'O saldo é uma estimativa do banco atual em relação ao limite configurado. O consumo oficial da Neon pode incluir outras bases, branches, histórico e métricas próprias. Linhas por tabela são estimativas do PostgreSQL, não contagens exatas.'}
+ used=DB.stat().st_size if DB.exists() else 0
+ used+=sum(Path(str(DB)+suffix).stat().st_size for suffix in ['-wal'] if Path(str(DB)+suffix).exists())
+ tables=[]
+ for name in ['dogs','stays','payments','events','settings']:
+  count=c.execute('SELECT COUNT(*) AS count FROM '+name).fetchone()['count']
+  tables.append({'name':name,'total_bytes':None,'data_bytes':None,'index_bytes':None,'estimated_rows':count})
+ return {'generated_at':generated,'engine':'SQLite','provider':'Computador local','used_bytes':used,'limit_bytes':None,'remaining_bytes':None,'used_percent':None,'tables':tables,'measurement':'Tamanho do arquivo SQLite e WAL','note':'Ambiente local: não usa a cota da Neon. O espaço disponível do plano de nuvem não se aplica a este banco.'}
+
 def export_excel(data,dog_id=None):
  from openpyxl import Workbook
  from openpyxl.styles import Font,PatternFill,Alignment
@@ -105,9 +122,15 @@ def export_excel(data,dog_id=None):
 class Handler(SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw): super().__init__(*a,directory=str(ROOT/'frontend'),**kw)
  def send_json(self,data,status=200):
-  b=json.dumps(data,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
+  b=json.dumps(data,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
  def do_GET(self):
-  if urlparse(self.path).path=='/api/export.xlsx':
+  if self.path=='/api/admin/storage':
+   try:
+    with connect() as c: report=storage_report(c)
+    self.send_json(report)
+   except Exception:
+    self.send_json({'error':'Não foi possível consultar o armazenamento. Confira a conexão e as permissões do banco.'},503)
+  elif urlparse(self.path).path=='/api/export.xlsx':
    try:
     selected=parse_qs(urlparse(self.path).query).get('dog_id',[None])[0]
     with connect() as c: content=export_excel(state(c),int(selected) if selected else None)
