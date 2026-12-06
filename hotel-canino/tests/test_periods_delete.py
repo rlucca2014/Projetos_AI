@@ -1,3 +1,5 @@
+import sys
+sys.path.insert(0,str(__import__('pathlib').Path(__file__).resolve().parents[1]/'backend'))
 import importlib.util,tempfile,pathlib,threading,urllib.request,urllib.error,json
 p=pathlib.Path(__file__).resolve().parents[1]/'backend'/'server.py';sp=importlib.util.spec_from_file_location('hotel',p);m=importlib.util.module_from_spec(sp);sp.loader.exec_module(m)
 assert m.period_units('2026-12-01T06:00','2026-12-01T18:00')==[1,0]
