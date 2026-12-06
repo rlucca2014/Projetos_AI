@@ -14,10 +14,10 @@ class FakeKeys:
   return type('SigningKey',(),{'key':key.public_key()})()
 jobs._oidc_client=FakeKeys()
 instant=int(jobs.utcnow().timestamp())
-claims={'iss':'https://token.actions.githubusercontent.com','aud':'titio-cachorrao-backup','sub':'repo:rlucca2014/Projetos_AI:ref:refs/heads/main','repository':'rlucca2014/Projetos_AI','ref':'refs/heads/main','workflow_ref':'rlucca2014/Projetos_AI/.github/workflows/hotel-backup.yml@refs/heads/main','event_name':'schedule','iat':instant,'nbf':instant-1,'exp':instant+300}
+claims={'iss':'https://token.actions.githubusercontent.com','aud':'titio-cachorrao-backup','sub':'repo:rlucca2014@53150532/Projetos_AI@1456605658:ref:refs/heads/main','repository_id':'1456605658','repository_owner_id':'53150532','repository':'rlucca2014/Projetos_AI','ref':'refs/heads/main','workflow_ref':'rlucca2014/Projetos_AI/.github/workflows/hotel-backup.yml@refs/heads/main','event_name':'schedule','iat':instant,'nbf':instant-1,'exp':instant+300}
 def token(values):return 'Bearer '+jwt.encode(values,key,algorithm='RS256')
 assert jobs.authorize_oidc(token(claims))
-for override in [{'repository':'attacker/repo'},{'aud':'wrong'},{'exp':instant-60},{'ref':'refs/heads/other'},{'workflow_ref':'rlucca2014/Projetos_AI/.github/workflows/other.yml@refs/heads/main'},{'event_name':'pull_request'}]:
+for override in [{'repository_id':'999'},{'repository_owner_id':'999'},{'repository':'attacker/repo'},{'aud':'wrong'},{'exp':instant-60},{'ref':'refs/heads/other'},{'workflow_ref':'rlucca2014/Projetos_AI/.github/workflows/other.yml@refs/heads/main'},{'event_name':'pull_request'}]:
  assert not jobs.authorize_oidc(token({**claims,**override})),override
 assert not jobs.authorize_oidc('Bearer invalid')
 with tempfile.TemporaryDirectory() as td:
