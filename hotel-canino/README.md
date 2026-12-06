@@ -90,7 +90,7 @@ Configure estas variáveis no Render, em Environment:
 - `BACKUP_GITHUB_TOKEN`: novo token fine-grained limitado ao repositório de backups, com Contents: Read and write e Metadata: Read-only. Nunca coloque o token no código, GitHub ou conversa.
 - `BACKUP_ADMIN_KEY`: senha forte e exclusiva para autorizar o backup no sistema. Digite essa senha na tela ADMIN a cada execução; ela não é guardada no navegador.
 
-Sem a configuração, o botão mostra a pendência e permanece desativado. O backup é manual; não existe agendamento nem remoção automática de cópias antigas. O limite por arquivo é 20 MB compactados. A cota e o crescimento do GitHub devem ser acompanhados. Gzip compacta, mas não criptografa: mantenha o repositório privado e restrito. O resultado da última execução fica visível até sair da tela; o histórico permanente são os arquivos e commits do repositório. Se houver falha de rede após o envio, confira o repositório antes de tentar novamente.
+Sem a configuração, o botão mostra a pendência e permanece desativado. O backup pode ser manual ou semanal, conforme a seção de agendamento abaixo. Não há remoção automática de cópias antigas. O limite por arquivo é 20 MB compactados. A cota e o crescimento do GitHub devem ser acompanhados. Gzip compacta, mas não criptografa: mantenha o repositório privado e restrito. As últimas 20 execuções ficam no histórico do ADMIN; os arquivos e commits permanecem no repositório. Se houver falha de rede após o envio, confira o repositório antes de tentar novamente.
 
 ### Restauração
 
@@ -103,3 +103,37 @@ python backend/restore_backup.py copia.json.gz --postgres
 ```
 
 A restauração preserva IDs e pagamentos e atualiza as sequências do PostgreSQL. Bancos com cadastros existentes são recusados. O backup é específico para o esquema desta versão da aplicação; não é um dump completo de infraestrutura da Neon. Ao iniciar o servidor, os períodos serão recalculados conforme os horários restaurados, pela regra atual.
+
+
+## Agendamento semanal e aviso por e-mail
+
+Em ADMIN > Backup do banco de dados, informe a senha de backup e edite dia da semana, horário de Brasília, destinatário e situação (ativado/desativado). O padrão inicial é sexta-feira às 19:00, com aviso para rlucca2014@gmail.com. Os dados da agenda e o histórico ficam no PostgreSQL da Neon; reiniciar o site não os apaga. Salvar uma configuração inalterada não adia uma execução pendente. Mudar dia/horário ou reativar calcula a próxima ocorrência futura.
+
+O acionador é `.github/workflows/hotel-backup.yml` na RAIZ do repositório Projetos_AI. A cópia de referência está em `hotel-canino/deploy/hotel-backup.yml`. O GitHub Actions verifica a agenda a cada 15 minutos; o banco autoriza somente uma execução por ocorrência semanal. Assim, sexta às 19:00 em America/Sao_Paulo corresponde atualmente a 22:00 UTC. O horário é previsto: o GitHub pode atrasar tarefas, e o Render gratuito pode precisar acordar. Se uma verificação chegar atrasada, faz um backup pendente e programa a próxima semana, sem disparar um lote de cópias das semanas anteriores.
+
+O workflow não precisa de senha do ADMIN nem de token do banco em secrets. Ele obtém identidade OIDC de curta duração e o servidor verifica assinatura RS256, emissor, audience, repositório, branch main, caminho exato do workflow e evento schedule/workflow_dispatch. Pull requests e outros workflows não são autorizados. A credencial de upload do GitHub permanece somente no Render e restrita ao repositório privado de backups.
+
+Em Actions > Hotel - backup semanal > Run workflow, deixe “execute_now” desmarcado para testar a verificação. Marque-o para executar um backup imediato sem mudar a agenda. Os logs públicos do workflow não contêm dados do banco, credenciais ou o arquivo. O resultado detalhado fica no ADMIN e no repositório privado.
+
+### Configurar e-mail no Render
+
+O envio usa a API HTTPS do Resend (o Render Free bloqueia SMTP). Configure:
+
+- `RESEND_API_KEY`: chave de envio do Resend, inserida diretamente no Render.
+- `BACKUP_EMAIL_FROM`: remetente autorizado; padrão `Titio Cachorrão <onboarding@resend.dev>`.
+
+Com o remetente de testes do Resend, o destinatário deve ser o e-mail da sua própria conta Resend; crie a conta com rlucca2014@gmail.com para esse uso. Para avisar outros destinatários, configure um domínio verificado e seu remetente. Nunca publique a chave no GitHub ou no chat.
+
+O aviso contém data, tamanho, contagem de registros, checksum e link privado. O banco não é anexado. “Aceito pelo serviço de e-mail” significa que a API aceitou a solicitação, não comprova chegada à caixa de entrada. Confira spam e o painel do provedor. Sem configuração ou em caso de falha do aviso, o backup continua preservado, a pendência aparece no histórico e “Reenviar aviso” tenta apenas a notificação. Falhas de backup aparecem separadamente e não geram e-mail de sucesso. Uma execução interrompida pode permanecer “Em andamento”: confira o arquivo e o provedor antes de repetir manualmente. O sistema não recria automaticamente backups que falharam depois de reivindicar a ocorrência, para evitar cópias duplicadas em caso de resposta de rede perdida.
+
+### Testes
+
+```sh
+python tests/test_periods_delete.py
+python tests/test_backup.py
+python tests/test_schedule.py
+```
+
+Os testes usam bancos SQLite temporários e serviços externos simulados. Testam limites de períodos, histórico e pagamentos, exclusão, restauração, concorrência da agenda, pausas, falhas de aviso e validação de tokens OIDC assinados. A verificação real do GitHub Actions deve complementar os testes locais.
+
+Referências: [GitHub OIDC](https://docs.github.com/en/actions/reference/security/oidc), [agendamentos do GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule), [limitação SMTP do Render](https://render.com/articles/can-i-send-email-over-smtp-from-render), [API do Resend](https://resend.com/docs/api-reference/emails/send-email).
