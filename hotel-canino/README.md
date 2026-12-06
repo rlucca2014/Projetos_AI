@@ -78,3 +78,28 @@ Em SQLite local, mede arquivo e WAL; cota de nuvem não se aplica. A área ADMIN
 - Na inicialização da versão atual e ao salvar os horários, todas as estadias são recalculadas. Datas antigas sem hora são interpretadas como 00:00. Preços próprios da estadia são preservados; quando ausentes em registros antigos, são usados os preços do cadastro do cão (padrão R$70 por período).
 - Pagamentos nunca são apagados pelo recálculo. O saldo não fica negativo; valores pagos acima do novo total aparecem como “Pago a maior” no relatório e na planilha por cliente/cão. Esse valor não é automaticamente transferido para outra estadia.
 - “Excluir cão” pede confirmação. Havendo estadias, a confirmação informa os períodos e exclui o cadastro e essas estadias em uma única transação. Se houver pagamentos registrados, a exclusão é bloqueada para preservar o histórico financeiro. Uma nova estadia inserida durante a confirmação exige atualizar e confirmar novamente.
+
+
+## Backup manual no GitHub
+
+Na área ADMIN, “Executar backup no GitHub” gera uma cópia lógica JSON compactada (`.json.gz`) de todas as tabelas da aplicação: cães, estadias, pagamentos, eventos e configurações. Não inclui senhas, tokens, DATABASE_URL, usuários ou configurações internas do PostgreSQL. A leitura é consistente em uma transação; o envio só começa depois de verificar que o repositório é privado. O sistema confere o identificador do arquivo gravado antes de informar sucesso. Cada execução cria um arquivo novo em `backups/`, sem substituir anteriores.
+
+Configure estas variáveis no Render, em Environment:
+
+- `BACKUP_GITHUB_REPOSITORY=rlucca2014/titio-cachorrao-backups` (crie como privado).
+- `BACKUP_GITHUB_TOKEN`: novo token fine-grained limitado ao repositório de backups, com Contents: Read and write e Metadata: Read-only. Nunca coloque o token no código, GitHub ou conversa.
+- `BACKUP_ADMIN_KEY`: senha forte e exclusiva para autorizar o backup no sistema. Digite essa senha na tela ADMIN a cada execução; ela não é guardada no navegador.
+
+Sem a configuração, o botão mostra a pendência e permanece desativado. O backup é manual; não existe agendamento nem remoção automática de cópias antigas. O limite por arquivo é 20 MB compactados. A cota e o crescimento do GitHub devem ser acompanhados. Gzip compacta, mas não criptografa: mantenha o repositório privado e restrito. O resultado da última execução fica visível até sair da tela; o histórico permanente são os arquivos e commits do repositório. Se houver falha de rede após o envio, confira o repositório antes de tentar novamente.
+
+### Restauração
+
+Baixe o `.json.gz` do repositório privado. O utilitário `backend/restore_backup.py` restaura somente em banco vazio. Faça uma restauração de teste antes de substituir o banco usado no site.
+
+```sh
+python backend/restore_backup.py copia.json.gz --sqlite teste-restaurado.db
+# PostgreSQL: defina DATABASE_URL apontando para um banco vazio de destino.
+python backend/restore_backup.py copia.json.gz --postgres
+```
+
+A restauração preserva IDs e pagamentos e atualiza as sequências do PostgreSQL. Bancos com cadastros existentes são recusados. O backup é específico para o esquema desta versão da aplicação; não é um dump completo de infraestrutura da Neon. Ao iniciar o servidor, os períodos serão recalculados conforme os horários restaurados, pela regra atual.
