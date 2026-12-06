@@ -166,9 +166,10 @@ def authorize_oidc(authorization):
         if _oidc_client is None:
             _oidc_client = jwt.PyJWKClient('https://token.actions.githubusercontent.com/.well-known/jwks', timeout=15)
         key = _oidc_client.get_signing_key_from_jwt(token).key
-        claims = jwt.decode(token, key, algorithms=['RS256'], issuer='https://token.actions.githubusercontent.com', audience='titio-cachorrao-backup', options={'require': ['exp', 'iat', 'nbf', 'sub', 'repository', 'ref', 'workflow_ref', 'event_name']}, leeway=15)
+        claims = jwt.decode(token, key, algorithms=['RS256'], issuer='https://token.actions.githubusercontent.com', audience='titio-cachorrao-backup', options={'require': ['exp', 'iat', 'nbf', 'sub', 'repository', 'ref', 'workflow_ref', 'event_name', 'repository_id', 'repository_owner_id']}, leeway=15)
         repo = 'rlucca2014/Projetos_AI'
-        if claims['repository'] != repo or claims['ref'] != 'refs/heads/main' or claims['sub'] != 'repo:' + repo + ':ref:refs/heads/main':
+        subjects = {'repo:' + repo + ':ref:refs/heads/main', 'repo:rlucca2014@53150532/Projetos_AI@1456605658:ref:refs/heads/main'}
+        if claims['repository'] != repo or claims['ref'] != 'refs/heads/main' or claims['sub'] not in subjects or str(claims['repository_id']) != '1456605658' or str(claims['repository_owner_id']) != '53150532':
             return None
         if claims['workflow_ref'] != repo + '/.github/workflows/hotel-backup.yml@refs/heads/main' or claims['event_name'] not in ('schedule', 'workflow_dispatch'):
             return None
