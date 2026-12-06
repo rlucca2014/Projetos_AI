@@ -69,3 +69,12 @@ No menu ADMIN, Extrair relatório de armazenamento consulta o banco a cada cliqu
 
 Em SQLite local, mede arquivo e WAL; cota de nuvem não se aplica. A área ADMIN ainda não possui autenticação ou permissões exclusivas, assim como as outras telas desta demonstração.
 
+
+## Atualização: cálculo automático e exclusão de cadastro
+
+- Em ADMIN, configure o início do dia (padrão 06:00) e da noite (18:00). O início do dia deve ser anterior ao da noite.
+- Cada faixa utilizada, mesmo parcialmente, conta uma unidade. Os intervalos incluem a entrada e excluem a saída: 06h–18h = 1 dia; 18h–06h = 1 noite; 10h–10h do dia seguinte = 2 dias e 1 noite.
+- As quantidades são calculadas no formulário e novamente no servidor. Não são mais editadas manualmente.
+- Na inicialização da versão atual e ao salvar os horários, todas as estadias são recalculadas. Datas antigas sem hora são interpretadas como 00:00. Preços próprios da estadia são preservados; quando ausentes em registros antigos, são usados os preços do cadastro do cão (padrão R$70 por período).
+- Pagamentos nunca são apagados pelo recálculo. O saldo não fica negativo; valores pagos acima do novo total aparecem como “Pago a maior” no relatório e na planilha por cliente/cão. Esse valor não é automaticamente transferido para outra estadia.
+- “Excluir cão” pede confirmação. Havendo estadias, a confirmação informa os períodos e exclui o cadastro e essas estadias em uma única transação. Se houver pagamentos registrados, a exclusão é bloqueada para preservar o histórico financeiro. Uma nova estadia inserida durante a confirmação exige atualizar e confirmar novamente.
