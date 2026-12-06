@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse,parse_qs
 from io import BytesIO
 from contextlib import contextmanager
+import backup_jobs
 ROOT=Path(__file__).resolve().parent.parent
 DB=Path(os.environ.get('HOTEL_DB_PATH', str(ROOT/'backend'/'hotel.db')))
 DATABASE_URL=os.environ.get('DATABASE_URL','')
@@ -48,6 +49,7 @@ def init():
    for column,definition in columns.items():
     if DATABASE_URL: c.execute('ALTER TABLE '+table+' ADD COLUMN IF NOT EXISTS '+column+' '+definition)
     elif column not in existing: c.execute('ALTER TABLE '+table+' ADD COLUMN '+column+' '+definition)
+  backup_jobs.init(c,identity)
 
 def period_units(start,end,day_start='06:00',night_start='18:00'):
  start=datetime.datetime.fromisoformat(start) if isinstance(start,str) else start
@@ -107,7 +109,7 @@ def storage_report(c):
  used=DB.stat().st_size if DB.exists() else 0
  used+=sum(Path(str(DB)+suffix).stat().st_size for suffix in ['-wal'] if Path(str(DB)+suffix).exists())
  tables=[]
- for name in ['dogs','stays','payments','events','settings']:
+ for name in ['dogs','stays','payments','events','settings','backup_schedule','backup_runs']:
   count=c.execute('SELECT COUNT(*) AS count FROM '+name).fetchone()['count']
   tables.append({'name':name,'total_bytes':None,'data_bytes':None,'index_bytes':None,'estimated_rows':count})
  return {'generated_at':generated,'engine':'SQLite','provider':'Computador local','used_bytes':used,'limit_bytes':None,'remaining_bytes':None,'used_percent':None,'tables':tables,'measurement':'Tamanho do arquivo SQLite e WAL','note':'Ambiente local: não usa a cota da Neon. O espaço disponível do plano de nuvem não se aplica a este banco.'}
@@ -145,7 +147,7 @@ def export_excel(data,dog_id=None):
  output=BytesIO();wb.save(output);return output.getvalue()
 
 BACKUP_LOCK=threading.Lock()
-BACKUP_TABLES=('dogs','stays','payments','events','settings')
+BACKUP_TABLES=('dogs','stays','payments','events','settings')+backup_jobs.TABLES
 
 def backup_config():
  repo=os.environ.get('BACKUP_GITHUB_REPOSITORY','rlucca2014/titio-cachorrao-backups')
@@ -159,18 +161,20 @@ def backup_snapshot(c):
 def restore_snapshot(c,snapshot):
  if snapshot.get('format')!='titio-cachorrao-logical-backup' or snapshot.get('version')!=1: raise ValueError('Formato de backup incompatível.')
  tables=snapshot.get('tables',{})
- if set(tables)!=set(BACKUP_TABLES): raise ValueError('Backup incompleto.')
+ if not {'dogs','stays','payments','events','settings'}<=set(tables) or not set(tables)<=set(BACKUP_TABLES): raise ValueError('Backup incompleto ou incompatível.')
  for table in BACKUP_TABLES:
-  if table!='settings' and c.execute('SELECT COUNT(*) AS n FROM '+table).fetchone()['n']: raise ValueError('Restauração permitida somente em banco vazio.')
+  if table not in ('settings','backup_schedule') and c.execute('SELECT COUNT(*) AS n FROM '+table).fetchone()['n']: raise ValueError('Restauração permitida somente em banco vazio.')
  c.execute('DELETE FROM settings')
- for table in ('dogs','stays','events','settings','payments'):
+ if 'backup_schedule' in tables: c.execute('DELETE FROM backup_schedule')
+ for table in ('dogs','stays','events','settings','payments','backup_schedule','backup_runs'):
+  if table not in tables: continue
   if DATABASE_URL:
    columns={r['column_name'] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=?",(table,))}
   else: columns={r['name'] for r in c.execute('PRAGMA table_info('+table+')')}
   for row in tables[table]:
    if not row or not set(row)<=columns: raise ValueError('Colunas incompatíveis no backup.')
    keys=list(row);c.execute('INSERT INTO '+table+'('+','.join(keys)+') VALUES('+','.join('?' for k in keys)+')',[row[k] for k in keys])
-  if DATABASE_URL and table!='settings':
+  if DATABASE_URL and table not in ('settings','backup_schedule'):
    c.execute("SELECT setval(pg_get_serial_sequence(?, 'id'), COALESCE(MAX(id),1), COUNT(*)>0) FROM "+table,(table,))
  if not c.execute('SELECT id FROM settings WHERE id=1').fetchone(): raise ValueError('Configurações ausentes no backup.')
 
@@ -190,7 +194,7 @@ def save_github_backup(snapshot):
  if len(packed)>20_000_000: raise ValueError('Backup maior que 20 MB. Use um serviço de armazenamento dedicado.')
  stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H-%M-%SZ')
  path='backups/'+stamp+'-'+uuid.uuid4().hex[:12]+'.json.gz'
- result=github_request('/repos/'+repo+'/contents/'+path,'PUT',{'message':'Backup manual do hotel em '+stamp,'content':base64.b64encode(packed).decode('ascii')})
+ result=github_request('/repos/'+repo+'/contents/'+path,'PUT',{'message':'Backup do hotel em '+stamp,'content':base64.b64encode(packed).decode('ascii')})
  if not result.get('content',{}).get('sha'): raise ValueError('O GitHub não confirmou a gravação do arquivo.')
  # Compare the stored blob checksum to the exact compressed bytes uploaded.
  expected=hashlib.sha1(b'blob '+str(len(packed)).encode()+b'\0'+packed).hexdigest()
@@ -203,7 +207,8 @@ class Handler(SimpleHTTPRequestHandler):
   b=json.dumps(data,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
  def do_GET(self):
   if self.path=='/api/admin/backup/status':
-   self.send_json(backup_config())
+   with connect() as c: schedule=backup_jobs.status(c)
+   self.send_json({**backup_config(),'schedule':schedule,'email_configured':backup_jobs.email_configured()})
   elif self.path=='/api/admin/storage':
    try:
     with connect() as c: report=storage_report(c)
@@ -224,16 +229,27 @@ class Handler(SimpleHTTPRequestHandler):
    size=int(self.headers.get('Content-Length','0'))
    if size>20000: raise ValueError('Dados excedem o limite.')
    d=json.loads(self.rfile.read(size)); now=datetime.datetime.now().astimezone().isoformat(timespec='seconds')
-   if self.path=='/api/admin/backup':
+   if self.path in ('/api/admin/backup','/api/admin/backup/scheduled','/api/admin/backup/schedule','/api/admin/backup/history','/api/admin/backup/email/retry'):
     config=backup_config()
-    if not config['configured']: self.send_json({'error':'Configure o acesso ao GitHub e a senha de backup no serviço de nuvem.'},503);return
-    if not hmac.compare_digest(str(d.get('admin_key','')),os.environ['BACKUP_ADMIN_KEY']): self.send_json({'error':'Senha de backup inválida.'},403);return
-    if not BACKUP_LOCK.acquire(blocking=False): self.send_json({'error':'Já existe um backup em andamento.'},409);return
-    try:
-     with connect() as c: snapshot=backup_snapshot(c)
-     report=save_github_backup(snapshot)
-     self.send_json(report)
-    finally: BACKUP_LOCK.release()
+    claims=None
+    if self.path.endswith('/scheduled'):
+     claims=backup_jobs.authorize_oidc(self.headers.get('Authorization',''))
+     if not claims: self.send_json({'error':'Identidade do agendador inválida.'},403);return
+    else:
+     if not os.environ.get('BACKUP_ADMIN_KEY'): self.send_json({'error':'Configure a senha de backup no serviço de nuvem.'},503);return
+     if not hmac.compare_digest(str(d.get('admin_key','')).encode(),os.environ['BACKUP_ADMIN_KEY'].encode()): self.send_json({'error':'Senha de backup inválida.'},403);return
+    if self.path.endswith('/schedule'):
+     with connect() as c: report={'ok':True,'schedule':backup_jobs.save(c,d)}
+    elif self.path.endswith('/history'):
+     with connect() as c: report={'ok':True,'history':backup_jobs.history(c)}
+    elif self.path.endswith('/email/retry'):
+     report=backup_jobs.retry_notice(connect,int(d['run_id']),bool(DATABASE_URL))
+    else:
+     if not config['configured']: self.send_json({'error':'Configure o acesso ao GitHub no serviço de nuvem.'},503);return
+     if not BACKUP_LOCK.acquire(blocking=False): self.send_json({'error':'Já existe um backup em andamento.'},409);return
+     try: report=backup_jobs.execute(connect,backup_snapshot,save_github_backup,bool(DATABASE_URL),self.path.endswith('/scheduled') and not (d.get('execute_now') is True and claims['event_name']=='workflow_dispatch'))
+     finally: BACKUP_LOCK.release()
+    self.send_json(report)
     return
    with connect() as c:
     if self.path=='/api/dogs':
