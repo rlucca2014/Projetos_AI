@@ -40,12 +40,33 @@ def init():
   if DATABASE_URL: c.execute('ALTER TABLE stays ADD COLUMN IF NOT EXISTS rate_cents INTEGER NOT NULL DEFAULT 11000')
   elif 'rate_cents' not in [r['name'] for r in c.execute('PRAGMA table_info(stays)')]: c.execute('ALTER TABLE stays ADD COLUMN rate_cents INTEGER NOT NULL DEFAULT 11000')
 
-  migrations={'dogs':{'day_rate_cents':'INTEGER NOT NULL DEFAULT 7000','night_rate_cents':'INTEGER NOT NULL DEFAULT 7000'},'stays':{'day_rate_cents':'INTEGER','night_rate_cents':'INTEGER','event_name':'TEXT','day_units':'INTEGER','night_units':'INTEGER'}}
+  migrations={'settings':{'day_start':"TEXT NOT NULL DEFAULT '06:00'",'night_start':"TEXT NOT NULL DEFAULT '18:00'"},'dogs':{'day_rate_cents':'INTEGER NOT NULL DEFAULT 7000','night_rate_cents':'INTEGER NOT NULL DEFAULT 7000'},'stays':{'day_rate_cents':'INTEGER','night_rate_cents':'INTEGER','event_name':'TEXT','day_units':'INTEGER','night_units':'INTEGER'}}
   for table,columns in migrations.items():
    existing=[] if DATABASE_URL else [r['name'] for r in c.execute('PRAGMA table_info('+table+')')]
    for column,definition in columns.items():
     if DATABASE_URL: c.execute('ALTER TABLE '+table+' ADD COLUMN IF NOT EXISTS '+column+' '+definition)
     elif column not in existing: c.execute('ALTER TABLE '+table+' ADD COLUMN '+column+' '+definition)
+
+def period_units(start,end,day_start='06:00',night_start='18:00'):
+ start=datetime.datetime.fromisoformat(start) if isinstance(start,str) else start
+ end=datetime.datetime.fromisoformat(end) if isinstance(end,str) else end
+ day=datetime.time.fromisoformat(day_start);night=datetime.time.fromisoformat(night_start)
+ if day>=night: raise ValueError('O início do dia deve ser anterior ao início da noite.')
+ if end<=start or start.tzinfo is not None or end.tzinfo is not None: raise ValueError('Informe um período local válido.')
+ if (end-start).days>10000: raise ValueError('Período muito longo.')
+ counts=[0,0];cursor=start
+ while cursor<end:
+  t=cursor.time();is_day=day<=t<night
+  boundary=datetime.datetime.combine(cursor.date(),night if is_day else day)
+  if boundary<=cursor: boundary+=datetime.timedelta(days=1)
+  counts[0 if is_day else 1]+=1;cursor=boundary
+ return counts
+
+def recalculate(c):
+ settings=dict(c.execute('SELECT * FROM settings WHERE id=1').fetchone())
+ for row in c.execute('SELECT stays.*,dogs.day_rate_cents AS dog_day, dogs.night_rate_cents AS dog_night FROM stays JOIN dogs ON dogs.id=stays.dog_id').fetchall():
+  r=dict(row);units=period_units(r['start'],r['end'],settings['day_start'],settings['night_start'])
+  c.execute('UPDATE stays SET day_units=?,night_units=?,day_rate_cents=?,night_rate_cents=? WHERE id=?',units+[r['day_rate_cents'] if r['day_rate_cents'] is not None else r['dog_day'],r['night_rate_cents'] if r['night_rate_cents'] is not None else r['dog_night'],r['id']])
 
 def cents(value):
  try: amount=Decimal(str(value).replace(',','.'))
@@ -56,6 +77,7 @@ def cents(value):
 def state(c):
  data={k:[dict(r) for r in c.execute(q)] for k,q in {'dogs':'SELECT * FROM dogs ORDER BY id DESC','stays':'SELECT stays.*,dogs.name,dogs.owner FROM stays JOIN dogs ON dogs.id=stays.dog_id ORDER BY stays.id DESC','events':'SELECT * FROM events ORDER BY id DESC LIMIT 10','payments':'SELECT * FROM payments ORDER BY id DESC'}.items()}
  data['rate_cents']=c.execute('SELECT rate_cents FROM settings WHERE id=1').fetchone()['rate_cents']
+ data['period_settings']=dict(c.execute('SELECT day_start,night_start FROM settings WHERE id=1').fetchone())
  data['storage']='postgresql' if DATABASE_URL else 'sqlite'
  local_now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3))).replace(tzinfo=None)
  for stay in data['stays']:
@@ -66,8 +88,9 @@ def state(c):
   stay['total_cents']=stay['nights']*stay['rate_cents'] if stay['legacy_pricing'] else stay['day_units']*stay['day_rate_cents']+stay['night_units']*stay['night_rate_cents']
   stay['paid_cents']=sum(p['amount_cents'] for p in data['payments'] if p['stay_id']==stay['id'])
   stay['due_cents']=max(0,stay['total_cents']-stay['paid_cents'])
+  stay['credit_cents']=max(0,stay['paid_cents']-stay['total_cents'])
   stay['payment_status']='paid' if stay['due_cents']==0 else 'partial' if stay['paid_cents'] else 'unpaid'
- data['finance']={'total_cents':sum(x['total_cents'] for x in data['stays']),'paid_cents':sum(x['paid_cents'] for x in data['stays']),'due_cents':sum(x['due_cents'] for x in data['stays'])}
+ data['finance']={'total_cents':sum(x['total_cents'] for x in data['stays']),'paid_cents':sum(x['paid_cents'] for x in data['stays']),'due_cents':sum(x['due_cents'] for x in data['stays']),'credit_cents':sum(x['credit_cents'] for x in data['stays'])}
  return data
 
 def storage_report(c):
@@ -97,7 +120,7 @@ def export_excel(data,dog_id=None):
  groups=[]
  for dog in data['dogs']:
   rows=[s for s in stays if s['dog_id']==dog['id']]
-  if rows: groups.append([dog['owner'],dog['name'],sum(s['total_cents'] for s in rows)/100,sum(s['paid_cents'] for s in rows)/100,sum(s['due_cents'] for s in rows)/100])
+  if rows: groups.append([dog['owner'],dog['name'],sum(s['total_cents'] for s in rows)/100,sum(s['paid_cents'] for s in rows)/100,sum(s['due_cents'] for s in rows)/100,sum(s['credit_cents'] for s in rows)/100])
  def sheet(name,headers,rows,money_cols):
   ws=wb.create_sheet(name);ws.append(headers)
   for row in rows:
@@ -111,10 +134,10 @@ def export_excel(data,dog_id=None):
   for col in money_cols:
    for row in range(2,ws.max_row+1):ws.cell(row,col).number_format='"R$" #,##0.00'
   return ws
- summary=sheet('Clientes e cães',['Cliente','Cão','Valor das estadias','Pago','A receber'],groups,[3,4,5])
- summary.append(['TOTAL DO FILTRO','',sum(r[2] for r in groups),sum(r[3] for r in groups),sum(r[4] for r in groups)])
+ summary=sheet('Clientes e cães',['Cliente','Cão','Valor das estadias','Pago','A receber','Pago a maior'],groups,[3,4,5,6])
+ summary.append(['TOTAL DO FILTRO','',sum(r[2] for r in groups),sum(r[3] for r in groups),sum(r[4] for r in groups),sum(r[5] for r in groups)])
  for c in summary[summary.max_row]:c.font=Font(bold=True)
- for i in [3,4,5]:summary.cell(summary.max_row,i).number_format='"R$" #,##0.00'
+ for i in [3,4,5,6]:summary.cell(summary.max_row,i).number_format='"R$" #,##0.00'
  sheet('Estadias',['ID','Cliente','Cão','Entrada','Saída','Dias','Noites','Valor do dia','Valor da noite','Total','Pago','Saldo','Pagamento','Evento'],[[s['id'],s['owner'],s['name'],s['start'],s['end'],s['day_units'] if not s['legacy_pricing'] else 0,s['night_units'] if not s['legacy_pricing'] else s['nights'],(s['day_rate_cents'] or 0)/100,(s['night_rate_cents'] if not s['legacy_pricing'] else s['rate_cents'])/100,s['total_cents']/100,s['paid_cents']/100,s['due_cents']/100,{'paid':'Pago','partial':'Parcial','unpaid':'Em aberto'}[s['payment_status']],s['event_name'] or ''] for s in stays],[8,9,10,11,12])
  sheet('Recebimentos',['ID','Estadia','Cliente','Cão','Data','Valor recebido','Forma','Observações'],[[p['id'],p['stay_id'],ids[p['stay_id']]['owner'],ids[p['stay_id']]['name'],p['paid_on'],p['amount_cents']/100,p['method'],p['note'] or ''] for p in data['payments'] if p['stay_id'] in ids],[6])
  output=BytesIO();wb.save(output);return output.getvalue()
@@ -153,11 +176,24 @@ class Handler(SimpleHTTPRequestHandler):
       if not c.execute('SELECT id FROM dogs WHERE id=?',(d['id'],)).fetchone(): raise ValueError('Cão não encontrado.')
       c.execute('UPDATE dogs SET name=?,breed=?,owner=?,phone=?,tag=?,notes=?,day_rate_cents=?,night_rate_cents=? WHERE id=?',values+[d['id']])
      else: c.execute('INSERT INTO dogs(name,breed,owner,phone,tag,notes,day_rate_cents,night_rate_cents) VALUES(?,?,?,?,?,?,?,?)',values)
+    elif self.path=='/api/dogs/delete':
+     dog=c.execute('SELECT id FROM dogs WHERE id=?'+(' FOR UPDATE' if DATABASE_URL else ''),(d['id'],)).fetchone()
+     if not dog: raise ValueError('Cão não encontrado.')
+     linked=[r['id'] for r in c.execute('SELECT id FROM stays WHERE dog_id=?'+(' FOR UPDATE' if DATABASE_URL else ''),(d['id'],))]
+     if sorted(linked)!=sorted(int(x) for x in d.get('expected_stay_ids',[])): raise ValueError('As estadias mudaram. Atualize a página e confirme novamente.')
+     if linked and d.get('confirm_stays') is not True: raise ValueError('Confirme a exclusão das estadias vinculadas.')
+     if c.execute('SELECT payments.id FROM payments JOIN stays ON stays.id=payments.stay_id WHERE stays.dog_id=?',(d['id'],)).fetchone(): raise ValueError('Este cão possui pagamentos registrados. A exclusão foi bloqueada para preservar o histórico financeiro.')
+     c.execute('DELETE FROM stays WHERE dog_id=?',(d['id'],));c.execute('DELETE FROM dogs WHERE id=?',(d['id'],))
+    elif self.path=='/api/settings/periods':
+     day=datetime.time.fromisoformat(d['day_start']);night=datetime.time.fromisoformat(d['night_start'])
+     if day>=night: raise ValueError('O início do dia deve ser anterior ao início da noite.')
+     c.execute('UPDATE settings SET day_start=?,night_start=? WHERE id=1',(day.strftime('%H:%M'),night.strftime('%H:%M')))
+     recalculate(c)
     elif self.path=='/api/stays':
      start=datetime.datetime.fromisoformat(d['start']);end=datetime.datetime.fromisoformat(d['end'])
      if start.tzinfo is not None or end.tzinfo is not None: raise ValueError('Use o horário local do hotel, sem fuso no campo.')
      if end<=start: raise ValueError('A saída deve ser posterior à entrada.')
-     dog=c.execute('SELECT * FROM dogs WHERE id=?',(d['dog_id'],)).fetchone()
+     dog=c.execute('SELECT * FROM dogs WHERE id=?'+(' FOR UPDATE' if DATABASE_URL else ''),(d['dog_id'],)).fetchone()
      if not dog: raise ValueError('Cão não encontrado.')
      current=None
      if d.get('id'):
@@ -169,14 +205,8 @@ class Handler(SimpleHTTPRequestHandler):
       if datetime.datetime.fromisoformat(other['start'])<end and datetime.datetime.fromisoformat(other['end'])>start: raise ValueError('Este cão já tem uma estadia no período.')
      day=cents(d['day_rate'] or '70') if 'day_rate' in d else (current['day_rate_cents'] if current and current['day_rate_cents'] is not None else dog['day_rate_cents'])
      night=cents(d['night_rate'] or '70') if 'night_rate' in d else (current['night_rate_cents'] if current and current['night_rate_cents'] is not None else dog['night_rate_cents'])
-     units=[]
-     for key,default in [('day_units',0 if current and current['day_units'] is None else 1),('night_units',max(0,(end.date()-start.date()).days) if current and current['night_units'] is None else 0)]:
-      value=d.get(key,current[key] if current and current[key] is not None else default)
-      if not str(value).isdigit() or int(value)>10000: raise ValueError('Informe quantidades inteiras entre zero e 10.000.')
-      units.append(int(value))
-     if current:
-      paid=c.execute('SELECT COALESCE(SUM(amount_cents),0) AS paid FROM payments WHERE stay_id=?',(current['id'],)).fetchone()['paid']
-      if units[0]*day+units[1]*night<paid: raise ValueError('O total da estadia não pode ser menor que o valor já pago.')
+     settings=c.execute('SELECT day_start,night_start FROM settings WHERE id=1').fetchone()
+     units=period_units(start,end,settings['day_start'],settings['night_start'])
      values=[start.isoformat(timespec='minutes'),end.isoformat(timespec='minutes'),day,night,str(d.get('event_name','')).strip()]+units
      if current: c.execute('UPDATE stays SET start=?,end=?,day_rate_cents=?,night_rate_cents=?,event_name=?,day_units=?,night_units=? WHERE id=?',values+[current['id']])
      else: c.execute('INSERT INTO stays(start,end,day_rate_cents,night_rate_cents,event_name,day_units,night_units,dog_id,rate_cents) VALUES(?,?,?,?,?,?,?,?,?)',values+[dog['id'],night])
@@ -212,8 +242,6 @@ class Handler(SimpleHTTPRequestHandler):
   except INTEGRITY_ERRORS: self.send_json({'error':'Este código de coleira já está vinculado a outro cão.'},409)
   except (ValueError,KeyError,TypeError) as e: self.send_json({'error':str(e)},400)
 if __name__=='__main__':
- init();print('Hotel canino: http://localhost:4180',flush=True);ThreadingHTTPServer((os.environ.get('HOST','127.0.0.1'),int(os.environ.get('PORT','4180'))),Handler).serve_forever()
-
-
-
-
+ init()
+ with connect() as c: recalculate(c)
+ print('Hotel canino: http://localhost:4180',flush=True);ThreadingHTTPServer((os.environ.get('HOST','127.0.0.1'),int(os.environ.get('PORT','4180'))),Handler).serve_forever()
