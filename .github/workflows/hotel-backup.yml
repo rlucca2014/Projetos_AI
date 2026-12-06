@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY'
-          import json, os, sys, time
+          import json, os, sys, time, base64
           from urllib.request import Request, urlopen
           from urllib.error import HTTPError, URLError
           from urllib.parse import urlencode
@@ -41,6 +41,9 @@ jobs:
                   identity_request = Request(identity_url, headers={'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
                   with urlopen(identity_request, timeout=30) as r:
                       token = json.load(r)['value']
+                  claims_segment = token.split('.')[1]
+                  public_claims = json.loads(base64.urlsafe_b64decode(claims_segment + '=' * (-len(claims_segment) % 4)))
+                  print('Identidade do workflow: ' + json.dumps({k: public_claims.get(k) for k in ('iss','aud','sub','repository','ref','workflow_ref','event_name')}))
                   payload = {'execute_now': os.environ.get('EXECUTE_NOW', 'false').lower() == 'true'}
                   request = Request(base + '/api/admin/backup/scheduled', data=json.dumps(payload).encode(), headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}, method='POST')
                   with urlopen(request, timeout=180) as r:
