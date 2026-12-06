@@ -1,6 +1,8 @@
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
-import sqlite3, json, datetime, os, re
+import sqlite3, json, datetime, os, re, gzip, base64, hashlib, hmac, uuid, threading
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse,parse_qs
 from io import BytesIO
@@ -142,12 +144,67 @@ def export_excel(data,dog_id=None):
  sheet('Recebimentos',['ID','Estadia','Cliente','Cão','Data','Valor recebido','Forma','Observações'],[[p['id'],p['stay_id'],ids[p['stay_id']]['owner'],ids[p['stay_id']]['name'],p['paid_on'],p['amount_cents']/100,p['method'],p['note'] or ''] for p in data['payments'] if p['stay_id'] in ids],[6])
  output=BytesIO();wb.save(output);return output.getvalue()
 
+BACKUP_LOCK=threading.Lock()
+BACKUP_TABLES=('dogs','stays','payments','events','settings')
+
+def backup_config():
+ repo=os.environ.get('BACKUP_GITHUB_REPOSITORY','rlucca2014/titio-cachorrao-backups')
+ missing=[label for key,label in [('BACKUP_GITHUB_TOKEN','Acesso ao repositório privado'),('BACKUP_ADMIN_KEY','Senha de backup do administrador')] if not os.environ.get(key)]
+ return {'configured':not missing,'repository':repo,'missing':missing}
+
+def backup_snapshot(c):
+ if DATABASE_URL: c.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+ return {'format':'titio-cachorrao-logical-backup','version':1,'created_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'engine':'postgresql' if DATABASE_URL else 'sqlite','tables':{t:[dict(r) for r in c.execute('SELECT * FROM '+t+' ORDER BY id')] for t in BACKUP_TABLES}}
+
+def restore_snapshot(c,snapshot):
+ if snapshot.get('format')!='titio-cachorrao-logical-backup' or snapshot.get('version')!=1: raise ValueError('Formato de backup incompatível.')
+ tables=snapshot.get('tables',{})
+ if set(tables)!=set(BACKUP_TABLES): raise ValueError('Backup incompleto.')
+ for table in BACKUP_TABLES:
+  if table!='settings' and c.execute('SELECT COUNT(*) AS n FROM '+table).fetchone()['n']: raise ValueError('Restauração permitida somente em banco vazio.')
+ c.execute('DELETE FROM settings')
+ for table in ('dogs','stays','events','settings','payments'):
+  if DATABASE_URL:
+   columns={r['column_name'] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=?",(table,))}
+  else: columns={r['name'] for r in c.execute('PRAGMA table_info('+table+')')}
+  for row in tables[table]:
+   if not row or not set(row)<=columns: raise ValueError('Colunas incompatíveis no backup.')
+   keys=list(row);c.execute('INSERT INTO '+table+'('+','.join(keys)+') VALUES('+','.join('?' for k in keys)+')',[row[k] for k in keys])
+  if DATABASE_URL and table!='settings':
+   c.execute("SELECT setval(pg_get_serial_sequence(?, 'id'), COALESCE(MAX(id),1), COUNT(*)>0) FROM "+table,(table,))
+ if not c.execute('SELECT id FROM settings WHERE id=1').fetchone(): raise ValueError('Configurações ausentes no backup.')
+
+def github_request(path,method='GET',payload=None):
+ token=os.environ.get('BACKUP_GITHUB_TOKEN','')
+ request=Request('https://api.github.com'+path,method=method,data=json.dumps(payload).encode() if payload is not None else None,headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'Titio-Cachorrao-Backup','Content-Type':'application/json'})
+ try:
+  with urlopen(request,timeout=45) as response:return json.load(response)
+ except (HTTPError,URLError,TimeoutError): raise ValueError('O GitHub não confirmou o backup. Confira o repositório privado e a permissão Contents: Read and write. Antes de repetir, verifique se o arquivo foi criado no GitHub.') from None
+
+def save_github_backup(snapshot):
+ repo=backup_config()['repository']
+ if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',repo): raise ValueError('Repositório de backup inválido.')
+ info=github_request('/repos/'+repo)
+ if info.get('private') is not True: raise ValueError('Backup bloqueado: o repositório precisa ser privado.')
+ raw=json.dumps(snapshot,ensure_ascii=False,separators=(',',':')).encode('utf-8');packed=gzip.compress(raw,mtime=0)
+ if len(packed)>20_000_000: raise ValueError('Backup maior que 20 MB. Use um serviço de armazenamento dedicado.')
+ stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H-%M-%SZ')
+ path='backups/'+stamp+'-'+uuid.uuid4().hex[:12]+'.json.gz'
+ result=github_request('/repos/'+repo+'/contents/'+path,'PUT',{'message':'Backup manual do hotel em '+stamp,'content':base64.b64encode(packed).decode('ascii')})
+ if not result.get('content',{}).get('sha'): raise ValueError('O GitHub não confirmou a gravação do arquivo.')
+ # Compare the stored blob checksum to the exact compressed bytes uploaded.
+ expected=hashlib.sha1(b'blob '+str(len(packed)).encode()+b'\0'+packed).hexdigest()
+ if result['content']['sha']!=expected: raise ValueError('A verificação do arquivo no GitHub falhou.')
+ return {'ok':True,'created_at':snapshot['created_at'],'repository':repo,'path':path,'url':'https://github.com/'+repo+'/blob/'+info.get('default_branch','main')+'/'+path,'size_bytes':len(packed),'sha256':hashlib.sha256(packed).hexdigest(),'counts':{t:len(rows) for t,rows in snapshot['tables'].items()}}
+
 class Handler(SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw): super().__init__(*a,directory=str(ROOT/'frontend'),**kw)
  def send_json(self,data,status=200):
   b=json.dumps(data,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
  def do_GET(self):
-  if self.path=='/api/admin/storage':
+  if self.path=='/api/admin/backup/status':
+   self.send_json(backup_config())
+  elif self.path=='/api/admin/storage':
    try:
     with connect() as c: report=storage_report(c)
     self.send_json(report)
@@ -167,6 +224,17 @@ class Handler(SimpleHTTPRequestHandler):
    size=int(self.headers.get('Content-Length','0'))
    if size>20000: raise ValueError('Dados excedem o limite.')
    d=json.loads(self.rfile.read(size)); now=datetime.datetime.now().astimezone().isoformat(timespec='seconds')
+   if self.path=='/api/admin/backup':
+    config=backup_config()
+    if not config['configured']: self.send_json({'error':'Configure o acesso ao GitHub e a senha de backup no serviço de nuvem.'},503);return
+    if not hmac.compare_digest(str(d.get('admin_key','')),os.environ['BACKUP_ADMIN_KEY']): self.send_json({'error':'Senha de backup inválida.'},403);return
+    if not BACKUP_LOCK.acquire(blocking=False): self.send_json({'error':'Já existe um backup em andamento.'},409);return
+    try:
+     with connect() as c: snapshot=backup_snapshot(c)
+     report=save_github_backup(snapshot)
+     self.send_json(report)
+    finally: BACKUP_LOCK.release()
+    return
    with connect() as c:
     if self.path=='/api/dogs':
      for f in ['name','owner','phone']:
