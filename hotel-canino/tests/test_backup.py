@@ -1,3 +1,5 @@
+import sys
+sys.path.insert(0,str(__import__('pathlib').Path(__file__).resolve().parents[1]/'backend'))
 import importlib.util,tempfile,pathlib,os,json,gzip,base64,hashlib,threading,urllib.request,urllib.error
 p=pathlib.Path(__file__).resolve().parents[1]/'backend'/'server.py';spec=importlib.util.spec_from_file_location('hotelbackup',p);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 with tempfile.TemporaryDirectory() as td:
