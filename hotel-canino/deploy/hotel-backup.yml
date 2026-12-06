@@ -1,0 +1,61 @@
+name: Hotel - backup semanal
+on:
+  schedule:
+    - cron: '0,15,30,45 * * * *'
+  workflow_dispatch:
+    inputs:
+      execute_now:
+        description: 'Executar um backup agora (sem alterar o agendamento semanal)'
+        required: false
+        default: false
+        type: boolean
+permissions: {}
+concurrency:
+  group: titio-cachorrao-backup
+  cancel-in-progress: false
+jobs:
+  verificar-agenda:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    env:
+      HOTEL_URL: https://titio-cachorrao.onrender.com
+      EXECUTE_NOW: ${{ inputs.execute_now || 'false' }}
+    steps:
+      - name: Verificar agenda e executar quando necessário
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, time
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlencode
+          base = os.environ['HOTEL_URL']
+          for attempt in range(3):
+              try:
+                  # Wake the free web service before requesting the short-lived identity token.
+                  with urlopen(base + '/', timeout=180) as r:
+                      r.read(1)
+                  identity_url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&' + urlencode({'audience': 'titio-cachorrao-backup'})
+                  identity_request = Request(identity_url, headers={'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+                  with urlopen(identity_request, timeout=30) as r:
+                      token = json.load(r)['value']
+                  payload = {'execute_now': os.environ.get('EXECUTE_NOW', 'false').lower() == 'true'}
+                  request = Request(base + '/api/admin/backup/scheduled', data=json.dumps(payload).encode(), headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}, method='POST')
+                  with urlopen(request, timeout=180) as r:
+                      result = json.load(r)
+                  if result.get('skipped'):
+                      print('Agenda verificada: nenhum backup previsto neste momento.')
+                  else:
+                      print('Backup salvo e verificado no repositório privado.')
+                      print('Aviso por e-mail: ' + str(result.get('email_status', 'não confirmado')))
+                      if result.get('email_status') != 'accepted':
+                          print('::warning::Backup concluído; o envio do aviso precisa ser conferido no ADMIN.')
+                  break
+              except (HTTPError, URLError, TimeoutError, ValueError, KeyError):
+                  if attempt == 2:
+                      print('::error::Não foi possível confirmar a execução. Consulte o histórico no ADMIN e o repositório privado antes de repetir.')
+                      sys.exit(1)
+                  time.sleep(15)
+          PY
