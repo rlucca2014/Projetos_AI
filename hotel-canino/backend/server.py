@@ -114,6 +114,16 @@ def storage_report(c):
   tables.append({'name':name,'total_bytes':None,'data_bytes':None,'index_bytes':None,'estimated_rows':count})
  return {'generated_at':generated,'engine':'SQLite','provider':'Computador local','used_bytes':used,'limit_bytes':None,'remaining_bytes':None,'used_percent':None,'tables':tables,'measurement':'Tamanho do arquivo SQLite e WAL','note':'Ambiente local: não usa a cota da Neon. O espaço disponível do plano de nuvem não se aplica a este banco.'}
 
+def finance_selection(data,date_from=None,date_to=None,date_field='start'):
+ if date_field not in ('start','end'): raise ValueError('Referência de data inválida.')
+ if bool(date_from)!=bool(date_to): raise ValueError('Informe início e fim do período.')
+ if not date_from: return data
+ first=datetime.date.fromisoformat(date_from);last=datetime.date.fromisoformat(date_to)
+ if first.isoformat()!=date_from or last.isoformat()!=date_to or first>last: raise ValueError('Período inválido.')
+ stays=[s for s in data['stays'] if date_from<=s[date_field][:10]<=date_to]
+ ids={s['id'] for s in stays}
+ return {**data,'stays':stays,'payments':[p for p in data['payments'] if p['stay_id'] in ids],'finance':{key:sum(s.get(key,0) for s in stays) for key in ('total_cents','paid_cents','due_cents','credit_cents')}}
+
 def export_excel(data,dog_id=None):
  from openpyxl import Workbook
  from openpyxl.styles import Font,PatternFill,Alignment
@@ -228,8 +238,8 @@ class Handler(SimpleHTTPRequestHandler):
    except (ValueError,KeyError) as e: self.send_json({'error':str(e)},400)
   elif urlparse(self.path).path=='/api/export.xlsx':
    try:
-    selected=parse_qs(urlparse(self.path).query).get('dog_id',[None])[0]
-    with connect() as c: content=export_excel(state(c),int(selected) if selected else None)
+    query=parse_qs(urlparse(self.path).query);selected=query.get('dog_id',[None])[0]
+    with connect() as c: content=export_excel(finance_selection(state(c),query.get('date_from',[None])[0],query.get('date_to',[None])[0],query.get('date_field',['start'])[0]),int(selected) if selected else None)
     self.send_response(200);self.send_header('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');self.send_header('Content-Disposition','attachment; filename=Titio-Cachorrao-financeiro.xlsx');self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content)
    except ValueError: self.send_json({'error':'Filtro inválido'},400)
   elif self.path=='/api/state':
