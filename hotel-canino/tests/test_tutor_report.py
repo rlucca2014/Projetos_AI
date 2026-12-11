@@ -3,7 +3,7 @@ from io import BytesIO
 from pypdf import PdfReader
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'backend'))
 import server as m
-from tutor_report import tutor_pdf,select_report
+from tutor_report import tutor_pdf,tutor_excel,select_report
 with tempfile.TemporaryDirectory() as td:
  m.DB=pathlib.Path(td)/'test.db';m.init()
  with m.connect() as c:
@@ -22,6 +22,18 @@ with tempfile.TemporaryDirectory() as td:
  assert 'R$ 200,00' in scoped_text and '08/12/2026' not in scoped_text
  owner=tutor_pdf(data,owner='Ana Silva');owner_text='\n'.join(p.extract_text() for p in PdfReader(BytesIO(owner)).pages)
  assert 'Bob' in owner_text and 'R$ 340,00' in owner_text and 'Bruno' not in owner_text
+ from openpyxl import load_workbook
+ excel=tutor_excel(data,dog_id=1,owner='Ana Silva');book=load_workbook(BytesIO(excel))
+ assert book.sheetnames==['Resumo','Estadias','Pagamentos']
+ assert book['Resumo']['B6'].value==260 and book['Resumo']['B7'].value==50 and book['Resumo']['B8'].value==210
+ assert book['Estadias'].max_row==3 and book['Pagamentos'].max_row==2
+ assert sum(book['Estadias'].cell(r,12).value for r in range(2,4))==book['Resumo']['B6'].value
+ all_values=' '.join(str(c.value) for ws in book for row in ws for c in row)
+ for private in ['SEGREDO-OUTRO-TUTOR','Bruno','NOTA-FINANCEIRA-INTERNA','EVENTO-INTERNO','Bob']: assert private not in all_values
+ injection={**data,'stays':[{**stay,'name':'=HYPERLINK("bad")'} if stay['dog_id']==1 else stay for stay in data['stays']]}
+ protected=load_workbook(BytesIO(tutor_excel(injection,dog_id=1)))
+ assert protected['Estadias']['C2'].value.startswith('=') and protected['Estadias']['C2'].data_type=='s'
+ pathlib.Path('tmp/pdfs').mkdir(parents=True,exist_ok=True);pathlib.Path('tmp/pdfs/tutor-report-preview.xlsx').write_bytes(excel)
  for args in [{},{'dog_id':1,'owner':'Bruno'},{'dog_id':1,'stay_id':4}]:
   try:select_report(data,**args);raise AssertionError('Filtro indevido aceito')
   except ValueError:pass
@@ -29,6 +41,9 @@ with tempfile.TemporaryDirectory() as td:
  with urllib.request.urlopen(base+'/api/reports/tutor.pdf?dog_id=1&stay_id=1') as r:
   assert r.headers['Content-Type']=='application/pdf' and r.headers['Cache-Control']=='no-store'
   assert r.read().startswith(b'%PDF')
+ with urllib.request.urlopen(base+'/api/reports/tutor.xlsx?dog_id=1') as r:
+  assert r.headers['Content-Type']=='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  assert load_workbook(BytesIO(r.read()))['Resumo']['B6'].value==260
  for query in ['','?dog_id=bad','?dog_id=1&stay_id=4']:
   try:urllib.request.urlopen(base+'/api/reports/tutor.pdf'+query);raise AssertionError('Filtro HTTP inválido aceito')
   except urllib.error.HTTPError as e:assert e.code==400
