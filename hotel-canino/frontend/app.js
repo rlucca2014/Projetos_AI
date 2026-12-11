@@ -62,11 +62,11 @@ function TutorReport({data}){
  const dogs=data.dogs.filter(d=>d.owner===owner);
  const stays=data.stays.filter(s=>s.owner===owner&&(!dog||String(s.dog_id)===dog)).sort((a,b)=>b.start.localeCompare(a.start));
  const query=new URLSearchParams({owner});if(dog)query.set('dog_id',dog);if(stay)query.set('stay_id',stay);
- return h('section',{className:'panel tutor-report'},h('div',{className:'panelhead'},h('div',null,h('h2',null,'Relatório para o tutor'),h('p',null,'Entradas, saídas e valores de cada estadia, em PDF pronto para enviar.'))),h('div',{className:'tutor-report-fields'},
+ return h('section',{className:'panel tutor-report'},h('div',{className:'panelhead'},h('div',null,h('h2',null,'Relatório para o tutor'),h('p',null,'Entradas, saídas e valores de cada estadia, em PDF ou Excel prontos para enviar.'))),h('div',{className:'tutor-report-fields'},
  h('label',null,'Tutor / proprietário',h('select',{value:owner,onChange:e=>{setOwner(e.target.value);setDog('');setStay('');}},h('option',{value:''},'Selecione o tutor'),...owners.map(o=>h('option',{key:o,value:o},o)))),
  h('label',null,'Cão',h('select',{value:dog,disabled:!owner,onChange:e=>{setDog(e.target.value);setStay('');}},h('option',{value:''},'Todos os cães deste tutor'),...dogs.map(d=>h('option',{key:d.id,value:d.id},d.name)))),
  h('label',null,'Estadia',h('select',{value:stay,disabled:!owner,onChange:e=>setStay(e.target.value)},h('option',{value:''},'Todas as estadias da seleção'),...stays.map(s=>h('option',{key:s.id,value:s.id},s.name+' · '+fmt(s.start)+' → '+fmt(s.end)))))) ,
- h('div',{className:'tutor-report-actions'},owner?h('a',{className:'export-button',href:'/api/reports/tutor.pdf?'+query.toString()},'Baixar relatório em PDF'):h('button',{className:'secondary',disabled:true},'Selecione o tutor para gerar o PDF'),h('p',null,'Escolha um cão para o relatório individual ou mantenha todos para o demonstrativo do proprietário. O PDF não inclui observações internas.')));
+ h('div',{className:'tutor-report-actions'},owner?h('div',{className:'tutor-downloads'},h('a',{className:'export-button',href:'/api/reports/tutor.pdf?'+query.toString()},'Baixar PDF'),h('a',{className:'export-button',href:'/api/reports/tutor.xlsx?'+query.toString()},'Baixar Excel (.xlsx)')):h('button',{className:'secondary',disabled:true},'Selecione o tutor para gerar o PDF'),h('p',null,'Escolha um cão para o relatório individual ou mantenha todos para o demonstrativo do proprietário. Os arquivos não incluem observações internas.')));
 }
 function Reports({data,post,busy,onPayment}){
  const [dog,setDog]=useState(''),[filter,setFilter]=useState('all');
