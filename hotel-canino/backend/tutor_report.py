@@ -125,3 +125,77 @@ def tutor_pdf(data, dog_id=None, owner=None, stay_id=None):
         canvas.restoreState()
     doc.build(story,onFirstPage=footer,onLaterPages=footer)
     return output.getvalue()
+
+def tutor_excel(data, dog_id=None, owner=None, stay_id=None):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    dogs, stays, payments = select_report(data, dog_id, owner, stay_id)
+    wb = Workbook(); summary = wb.active; summary.title = 'Resumo'
+    def append(ws, row):
+        ws.append(row)
+        for cell in ws[ws.max_row]:
+            # Export names as literal text, including names starting with '='.
+            if isinstance(cell.value, str): cell.data_type = 's'
+    def heading(ws, headers):
+        append(ws, headers)
+        for cell in ws[1]:
+            cell.fill = PatternFill('solid', fgColor='28513F')
+            cell.font = Font(name='Calibri', size=10, bold=True, color='FFFFFF')
+        ws.row_dimensions[1].height = 30
+        ws.freeze_panes = 'A2'
+        ws.auto_filter.ref = ws.dimensions
+    def dt(value):
+        return datetime.datetime.fromisoformat(value) if 'T' in value else datetime.date.fromisoformat(value)
+    cash = '"R$" #,##0.00'
+    append(summary, ['Titio Cachorrão', 'Relatório para o tutor'])
+    append(summary, ['Tutor', ', '.join(sorted({d['owner'] for d in dogs}))])
+    append(summary, ['Cães', ', '.join(d['name'] for d in dogs)])
+    append(summary, ['Emitido em (Brasília)', datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3))).replace(tzinfo=None)])
+    summary['B4'].number_format = 'dd/mm/yyyy hh:mm'
+    append(summary, ['Quantidade de estadias', len(stays)])
+    for label, key in [('Total das estadias','total_cents'),('Pagamentos recebidos','paid_cents'),('Saldo a pagar','due_cents'),('Pago a maior (sem compensação automática)','credit_cents')]:
+        append(summary, [label,sum(s.get(key,0) for s in stays)/100]); summary.cell(summary.max_row,2).number_format = cash
+    append(summary, ['Períodos','Entrada e saída são as datas registradas no hotel. Registros antigos sem hora são indicados na aba Estadias.'])
+    append(summary, ['Contato do hotel','(11) 4024-0420 - R. Joaquim Bernardes Borges, 794 - Centro - Itu/SP'])
+    summary.column_dimensions['A'].width = 42; summary.column_dimensions['B'].width = 76
+    summary.freeze_panes = 'B6'
+    ws = wb.create_sheet('Estadias')
+    heading(ws,['Estadia','Tutor','Cão','Entrada (check-in)','Saída (check-out)','Dias','Noites','Valor do dia','Valor da noite','Subtotal dia','Subtotal noite','Total','Pago','Saldo a pagar','Pago a maior','Situação','Informação de horário'])
+    for stay in stays:
+        legacy = stay.get('legacy_pricing',False)
+        days = 0 if legacy else stay['day_units']; nights = stay['nights'] if legacy else stay['night_units']
+        day_rate = 0 if legacy else stay['day_rate_cents']; night_rate = stay['rate_cents'] if legacy else stay['night_rate_cents']
+        append(ws,[stay['id'],stay['owner'],stay['name'],dt(stay['start']),dt(stay['end']),days,nights,day_rate/100,night_rate/100,days*day_rate/100,nights*night_rate/100,stay['total_cents']/100,stay['paid_cents']/100,stay['due_cents']/100,stay.get('credit_cents',0)/100,'Prevista' if stay['status']=='reserved' else 'Em andamento' if stay['status']=='present' else 'Encerrada','Hora não informada' if 'T' not in stay['start'] or 'T' not in stay['end'] else 'Horário de Brasília'])
+        row = ws.max_row
+        for col in (4,5): ws.cell(row,col).number_format = 'dd/mm/yyyy hh:mm' if isinstance(ws.cell(row,col).value,datetime.datetime) else 'dd/mm/yyyy'
+        for col in range(8,16): ws.cell(row,col).number_format = cash
+    ws.auto_filter.ref = ws.dimensions
+    for col in range(1,18): ws.column_dimensions[get_column_letter(col)].width = 24 if col in (2,3,4,5,17) else 19
+    ps = wb.create_sheet('Pagamentos'); heading(ps,['Estadia','Tutor','Cão','Data do pagamento','Forma','Valor recebido'])
+    ids = {s['id']:s for s in stays}
+    for receipt in sorted(payments,key=lambda p:(p['paid_on'],p['id'])):
+        stay = ids[receipt['stay_id']]
+        append(ps,[stay['id'],stay['owner'],stay['name'],datetime.date.fromisoformat(receipt['paid_on']),receipt['method'],receipt['amount_cents']/100])
+        ps.cell(ps.max_row,4).number_format = 'dd/mm/yyyy'; ps.cell(ps.max_row,6).number_format = cash
+    ps.auto_filter.ref = ps.dimensions
+    for col in range(1,7): ps.column_dimensions[get_column_letter(col)].width = 24
+    for sheet in wb:
+        sheet.sheet_view.showGridLines = False
+        sheet.sheet_properties.pageSetUpPr.fitToPage = True
+        sheet.page_setup.orientation = 'landscape' if sheet.title=='Estadias' else 'portrait'
+        sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+        sheet.page_setup.fitToWidth = 1; sheet.page_setup.fitToHeight = 0
+        sheet.print_options.horizontalCentered = True
+        sheet.print_area = sheet.dimensions
+        sheet.oddFooter.center.text = 'Titio Cachorrão - Página &P de &N'
+        for row in sheet:
+            sheet.row_dimensions[row[0].row].height = 32
+            for cell in row:
+                if cell.row!=1 or sheet.title=='Resumo':cell.font = Font(name='Calibri',size=10,color='253D30')
+                cell.alignment = Alignment(vertical='center',wrap_text=True)
+        if sheet.title!='Resumo':sheet.print_title_rows = '1:1'
+    for cell in summary[1]:cell.font = Font(name='Calibri',size=14,bold=True,color='28513F')
+    for row in (6,7,8,9):summary.cell(row,1).font = Font(name='Calibri',size=10,bold=True,color='28513F')
+    for row in (10,11):summary.row_dimensions[row].height = 48
+    output=BytesIO();wb.save(output);return output.getvalue()
