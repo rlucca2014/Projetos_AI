@@ -148,3 +148,6 @@ Baixar relatório em PDF gera um documento com a marca do hotel, nome do tutor e
 Observações internas do cão, notas internas de pagamentos e motivos internos de preços especiais não são incluídos. O PDF pode ser impresso ou enviado manualmente ao tutor por WhatsApp ou e-mail. Nenhuma mensagem é enviada automaticamente ao baixar. O endpoint `/api/reports/tutor.pdf` exige `dog_id` ou `owner`; `stay_id` é opcional e é validado contra o cão/tutor selecionado. A geração não altera dados e a resposta usa `Cache-Control: no-store`.
 
 Teste: `python tests/test_tutor_report.py`. Usa banco temporário, verifica cálculos, datas, seleção por cão/tutor/estadia, pagamentos parciais, filtros inválidos e exclusão de informações internas.
+
+
+O mesmo relatório para o tutor também pode ser baixado em Excel (.xlsx), pelo botão ao lado do PDF. Os filtros são os mesmos. A planilha contém Resumo, Estadias e Pagamentos, com valores numéricos em reais, datas formatadas, totais conciliados e observações internas excluídas. Nomes são exportados como texto literal para impedir interpretação como fórmula. Endpoint: `/api/reports/tutor.xlsx`.
