@@ -48,7 +48,11 @@ with tempfile.TemporaryDirectory() as td:
   filtered=load_workbook(BytesIO(r.read()))
   assert filtered['Estadias'].max_row==2 and filtered['Estadias']['A2'].value==2
   assert filtered['Recebimentos'].max_row==1
- for invalid in ['date_from=2026-12-09&date_to=2026-12-08','date_from=2026-12-08','date_field=invalid']:
+ with urllib.request.urlopen(base+'/api/export.xlsx?owner=Ana%20Silva&stay_id=1') as r:
+  scoped=load_workbook(BytesIO(r.read()));assert scoped['Estadias'].max_row==2 and scoped['Estadias']['A2'].value==1 and scoped['Recebimentos'].max_row==2
+ with urllib.request.urlopen(base+'/api/export.xlsx?owner=Bruno&stay_id=1') as r:
+  excluded=load_workbook(BytesIO(r.read()));assert excluded['Estadias'].max_row==1 and excluded['Recebimentos'].max_row==1
+ for invalid in ['stay_id=invalid','date_from=2026-12-09&date_to=2026-12-08','date_from=2026-12-08','date_field=invalid']:
   try:urllib.request.urlopen(base+'/api/export.xlsx?'+invalid);raise AssertionError('Filtro financeiro inválido aceito')
   except urllib.error.HTTPError as e:assert e.code==400
  for query in ['','?dog_id=bad','?dog_id=1&stay_id=4']:
