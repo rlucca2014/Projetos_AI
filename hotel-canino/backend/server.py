@@ -215,15 +215,16 @@ class Handler(SimpleHTTPRequestHandler):
     self.send_json(report)
    except Exception:
     self.send_json({'error':'Não foi possível consultar o armazenamento. Confira a conexão e as permissões do banco.'},503)
-  elif urlparse(self.path).path=='/api/reports/tutor.pdf':
+  elif urlparse(self.path).path in ('/api/reports/tutor.pdf','/api/reports/tutor.xlsx'):
    try:
-    from tutor_report import tutor_pdf
+    from tutor_report import tutor_pdf,tutor_excel
     query=parse_qs(urlparse(self.path).query)
     dog_id=int(query['dog_id'][0]) if query.get('dog_id') else None
     stay_id=int(query['stay_id'][0]) if query.get('stay_id') else None
     owner=query.get('owner',[None])[0]
-    with connect() as c: content=tutor_pdf(state(c),dog_id,owner,stay_id)
-    self.send_response(200);self.send_header('Content-Type','application/pdf');self.send_header('Cache-Control','no-store');self.send_header('Content-Disposition','attachment; filename=Titio-Cachorrao-relatorio-tutor.pdf');self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content)
+    excel=urlparse(self.path).path.endswith('.xlsx')
+    with connect() as c: content=(tutor_excel if excel else tutor_pdf)(state(c),dog_id,owner,stay_id)
+    self.send_response(200);self.send_header('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' if excel else 'application/pdf');self.send_header('Cache-Control','no-store');self.send_header('Content-Disposition','attachment; filename=Titio-Cachorrao-relatorio-tutor.'+('xlsx' if excel else 'pdf'));self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content)
    except (ValueError,KeyError) as e: self.send_json({'error':str(e)},400)
   elif urlparse(self.path).path=='/api/export.xlsx':
    try:
