@@ -160,3 +160,10 @@ Na Operação, os cartões Hospedados agora, Entradas hoje e Saídas hoje filtra
 No financeiro, o padrão é Anual, considerando o ano atual e todos os cães. Mensal começa no mês atual e Diário no dia atual, sempre no horário de Brasília. É possível escolher outro dia, mês ou ano. Trocar o tipo de período limpa os filtros de cão e situação, começando novamente por todos os cães. A referência padrão é a entrada da estadia; o seletor também permite usar a saída.
 
 A seleção inclui o valor integral das estadias cuja entrada (ou saída) está no período. Não é rateio de diárias entre meses nem um relatório de caixa pela data de pagamento. Os pagamentos exibidos pertencem às estadias selecionadas. Resumos, saldos, agrupamentos e a exportação financeira Excel usam o mesmo período e cão. O saldo global do hotel continua indicado separadamente. Os relatórios PDF/Excel para o tutor têm filtros próprios por tutor, cão e estadia.
+
+
+### Filtros em Estadias e pagamentos
+
+A seção possui Tutor / Proprietário, Cão, Estadia e Situação do pagamento. Selecionar o tutor restringe os cães e limpa o cão/estadia anteriores; selecionar um cão limpa a estadia e lista somente as hospedagens dele no período financeiro. A opção Todas preserva a seleção mais ampla. Trocar a data/período ou a referência de entrada/saída limpa a estadia para evitar uma seleção incompatível. “Limpar filtros de estadias” mantém o período e limpa tutor, cão, estadia e situação.
+
+Tutor, cão e estadia também atualizam os totais, o agrupamento por cliente/cão, o histórico de recebimentos e o Excel financeiro. Situação do pagamento filtra a tabela de estadias, como antes. Os filtros independentes do relatório para o tutor continuam separados.
