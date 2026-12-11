@@ -151,3 +151,12 @@ Teste: `python tests/test_tutor_report.py`. Usa banco temporário, verifica cál
 
 
 O mesmo relatório para o tutor também pode ser baixado em Excel (.xlsx), pelo botão ao lado do PDF. Os filtros são os mesmos. A planilha contém Resumo, Estadias e Pagamentos, com valores numéricos em reais, datas formatadas, totais conciliados e observações internas excluídas. Nomes são exportados como texto literal para impedir interpretação como fórmula. Endpoint: `/api/reports/tutor.xlsx`.
+
+
+## Filtros de operação e financeiro
+
+Na Operação, os cartões Hospedados agora, Entradas hoje e Saídas hoje filtram a lista de estadias. Um segundo clique desmarca o filtro; “Mostrar todas as estadias” também o limpa. A busca por cão/tutor combina com o filtro selecionado. Os contadores permanecem globais, sem depender da busca. Cães cadastrados é apenas um indicador. Esses cartões aparecem somente na Operação.
+
+No financeiro, o padrão é Anual, considerando o ano atual e todos os cães. Mensal começa no mês atual e Diário no dia atual, sempre no horário de Brasília. É possível escolher outro dia, mês ou ano. Trocar o tipo de período limpa os filtros de cão e situação, começando novamente por todos os cães. A referência padrão é a entrada da estadia; o seletor também permite usar a saída.
+
+A seleção inclui o valor integral das estadias cuja entrada (ou saída) está no período. Não é rateio de diárias entre meses nem um relatório de caixa pela data de pagamento. Os pagamentos exibidos pertencem às estadias selecionadas. Resumos, saldos, agrupamentos e a exportação financeira Excel usam o mesmo período e cão. O saldo global do hotel continua indicado separadamente. Os relatórios PDF/Excel para o tutor têm filtros próprios por tutor, cão e estadia.
