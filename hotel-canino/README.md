@@ -137,3 +137,14 @@ python tests/test_schedule.py
 Os testes usam bancos SQLite temporários e serviços externos simulados. Testam limites de períodos, histórico e pagamentos, exclusão, restauração, concorrência da agenda, pausas, falhas de aviso e validação de tokens OIDC assinados. A verificação real do GitHub Actions deve complementar os testes locais.
 
 Referências: [GitHub OIDC](https://docs.github.com/en/actions/reference/security/oidc), [agendamentos do GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule), [limitação SMTP do Render](https://render.com/articles/can-i-send-email-over-smtp-from-render), [API do Resend](https://resend.com/docs/api-reference/emails/send-email).
+
+
+## Relatório individual para o tutor (PDF)
+
+Em Relatórios e financeiro > Relatório para o tutor, selecione o proprietário. Escolha um cão para o demonstrativo individual ou mantenha todos para consolidar os cães desse tutor. A seleção de estadia permite limitar o arquivo a uma única hospedagem; a opção padrão inclui todas as estadias da seleção.
+
+Baixar relatório em PDF gera um documento com a marca do hotel, nome do tutor e do cão, entrada (check-in), saída (check-out), quantidades e valores de dia/noite, pagamentos recebidos e saldo. Os horários são os registrados na estadia, sem reintroduzir botões de check-in/check-out. Registros antigos sem horário são identificados como “hora não informada”. Estadias futuras são identificadas como previstas. Valores pagos a maior são mostrados separadamente, sem compensação automática entre estadias.
+
+Observações internas do cão, notas internas de pagamentos e motivos internos de preços especiais não são incluídos. O PDF pode ser impresso ou enviado manualmente ao tutor por WhatsApp ou e-mail. Nenhuma mensagem é enviada automaticamente ao baixar. O endpoint `/api/reports/tutor.pdf` exige `dog_id` ou `owner`; `stay_id` é opcional e é validado contra o cão/tutor selecionado. A geração não altera dados e a resposta usa `Cache-Control: no-store`.
+
+Teste: `python tests/test_tutor_report.py`. Usa banco temporário, verifica cálculos, datas, seleção por cão/tutor/estadia, pagamentos parciais, filtros inválidos e exclusão de informações internas.
