@@ -83,7 +83,7 @@ def tutor_pdf(data, dog_id=None, owner=None, stay_id=None):
         story.append(top)
     else:
         story.extend(brand)
-    story += [Spacer(1,12), p('R. Joaquim Bernardes Borges, 794 - Centro - Itu/SP | (11) 4024-0420', 'SmallHotel'), Spacer(1,14), p('Relatório de estadias', 'TitleHotel')]
+    story += [Spacer(1,12), p('R. Joaquim Bernardes Borges, 794 - Centro - Itu/SP | (11) 4024-0420', 'SmallHotel'), Spacer(1,14), p('Previsão de estadias' if any(s.get('confirmation_status')=='planned' for s in stays) else 'Relatório de estadias', 'TitleHotel')]
     owners = sorted({d['owner'] for d in dogs})
     story += [p('Tutor: ' + ', '.join(owners)), p('Cão: ' + dogs[0]['name']) if len(dogs)==1 else p('Cães: ' + ', '.join(d['name'] for d in dogs))]
     generated = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3))).strftime('%d/%m/%Y às %H:%M')
@@ -101,7 +101,7 @@ def tutor_pdf(data, dog_id=None, owner=None, stay_id=None):
         story += [Spacer(1,18),p('Não há estadias cadastradas para esta seleção.')]
     for stay in stays:
         label = 'Estadia #' + str(stay['id']) + ' - ' + stay['name']
-        if stay['status']=='reserved': label += ' (prevista)'
+        label += ' (planejada, não confirmada)' if stay.get('confirmation_status')=='planned' else ' (confirmada)'
         dates = table([['Entrada (check-in)','Saída (check-out)'],[date(stay['start']),date(stay['end'])]],[width/2,width/2],True)
         story += [p(label,'StayHotel'),dates,Spacer(1,6)]
         if stay.get('legacy_pricing'):
@@ -148,7 +148,7 @@ def tutor_excel(data, dog_id=None, owner=None, stay_id=None):
     def dt(value):
         return datetime.datetime.fromisoformat(value) if 'T' in value else datetime.date.fromisoformat(value)
     cash = '"R$" #,##0.00'
-    append(summary, ['Titio Cachorrão', 'Relatório para o tutor'])
+    append(summary, ['Titio Cachorrão', 'Previsão de estadias' if any(s.get('confirmation_status')=='planned' for s in stays) else 'Relatório para o tutor'])
     append(summary, ['Tutor', ', '.join(sorted({d['owner'] for d in dogs}))])
     append(summary, ['Cães', ', '.join(d['name'] for d in dogs)])
     append(summary, ['Emitido em (Brasília)', datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3))).replace(tzinfo=None)])
@@ -161,12 +161,12 @@ def tutor_excel(data, dog_id=None, owner=None, stay_id=None):
     summary.column_dimensions['A'].width = 42; summary.column_dimensions['B'].width = 76
     summary.freeze_panes = 'B6'
     ws = wb.create_sheet('Estadias')
-    heading(ws,['Estadia','Tutor','Cão','Entrada (check-in)','Saída (check-out)','Dias','Noites','Valor do dia','Valor da noite','Subtotal dia','Subtotal noite','Total','Pago','Saldo a pagar','Pago a maior','Situação','Informação de horário'])
+    heading(ws,['Estadia','Tutor','Cão','Entrada (check-in)','Saída (check-out)','Dias','Noites','Valor do dia','Valor da noite','Subtotal dia','Subtotal noite','Total','Pago','Saldo a pagar','Pago a maior','Situação','Informação de horário','Confirmação'])
     for stay in stays:
         legacy = stay.get('legacy_pricing',False)
         days = 0 if legacy else stay['day_units']; nights = stay['nights'] if legacy else stay['night_units']
         day_rate = 0 if legacy else stay['day_rate_cents']; night_rate = stay['rate_cents'] if legacy else stay['night_rate_cents']
-        append(ws,[stay['id'],stay['owner'],stay['name'],dt(stay['start']),dt(stay['end']),days,nights,day_rate/100,night_rate/100,days*day_rate/100,nights*night_rate/100,stay['total_cents']/100,stay['paid_cents']/100,stay['due_cents']/100,stay.get('credit_cents',0)/100,'Prevista' if stay['status']=='reserved' else 'Em andamento' if stay['status']=='present' else 'Encerrada','Hora não informada' if 'T' not in stay['start'] or 'T' not in stay['end'] else 'Horário de Brasília'])
+        append(ws,[stay['id'],stay['owner'],stay['name'],dt(stay['start']),dt(stay['end']),days,nights,day_rate/100,night_rate/100,days*day_rate/100,nights*night_rate/100,stay['total_cents']/100,stay['paid_cents']/100,stay['due_cents']/100,stay.get('credit_cents',0)/100,'Prevista' if stay['status']=='reserved' else 'Em andamento' if stay['status']=='present' else 'Encerrada','Hora não informada' if 'T' not in stay['start'] or 'T' not in stay['end'] else 'Horário de Brasília',stay.get('confirmation_status','confirmed')])
         row = ws.max_row
         for col in (4,5): ws.cell(row,col).number_format = 'dd/mm/yyyy hh:mm' if isinstance(ws.cell(row,col).value,datetime.datetime) else 'dd/mm/yyyy'
         for col in range(8,16): ws.cell(row,col).number_format = cash
