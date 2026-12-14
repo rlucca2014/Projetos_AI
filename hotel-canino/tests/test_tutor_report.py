@@ -12,6 +12,7 @@ with tempfile.TemporaryDirectory() as td:
   for dog_id,start,end,days,nights in [(1,'2026-12-06T10:00','2026-12-07T10:00',2,1),(1,'2026-12-08T06:00','2026-12-08T18:00',1,0),(2,'2026-12-09T18:00','2026-12-10T06:00',0,1),(3,'2026-12-01T10:00','2026-12-02T10:00',2,1)]:
    c.execute('INSERT INTO stays(dog_id,start,end,day_rate_cents,night_rate_cents,day_units,night_units,event_name) VALUES(?,?,?,?,?,?,?,?)',(dog_id,start,end,6000,8000,days,nights,'EVENTO-INTERNO'))
   c.execute('INSERT INTO payments(stay_id,amount_cents,paid_on,method,note,request_key,created) VALUES(?,?,?,?,?,?,?)',(1,5000,'2026-12-07','Pix','NOTA-FINANCEIRA-INTERNA','test','2026-12-07'))
+  c.execute("UPDATE stays SET confirmation_status='confirmed'")
   data=m.state(c)
  content=tutor_pdf(data,dog_id=1,owner='Ana Silva');reader=PdfReader(BytesIO(content));text='\n'.join(p.extract_text() for p in reader.pages)
  for expected in ['Luna & Mel','Ana Silva','Entrada (check-in)','Saída (check-out)','06/12/2026 10:00','07/12/2026 10:00','R$ 260,00','R$ 50,00','R$ 210,00','Pix']:
