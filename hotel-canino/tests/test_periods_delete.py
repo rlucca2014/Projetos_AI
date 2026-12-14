@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory() as td:
  s=state()['stays'][0];assert (s['day_units'],s['night_units'],s['total_cents'])==(2,1,20000)
  assert post('dogs/delete',{'id':1,'expected_stay_ids':[1]})==400
  assert post('dogs/delete',{'id':1,'confirm_stays':True,'expected_stay_ids':[]})==400
+ assert post('stays/confirmation',{'id':1,'action':'confirm'})==200
  assert post('payments',{'stay_id':1,'amount':'200','paid_on':'2026-12-01','method':'Pix','request_key':'p1'})==200
  assert post('dogs/delete',{'id':1,'confirm_stays':True,'expected_stay_ids':[1]})==400
  assert post('settings/periods',{'day_start':'11:00','night_start':'18:00'})==200
