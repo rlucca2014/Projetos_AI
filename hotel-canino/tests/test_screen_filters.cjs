@@ -14,3 +14,11 @@ assert.deepEqual(scoped.filter(s=>context.stayMatches(s,'Ana','','')).map(s=>s.i
 assert.deepEqual(scoped.filter(s=>context.stayMatches(s,'Ana','1','11')).map(s=>s.id),[11]);
 assert.deepEqual(scoped.filter(s=>context.stayMatches(s,'Bruno','1','11')).map(s=>s.id),[]);
 console.log('OK: filtros combinados por tutor, cao e estadia');
+
+const balances=[{id:2,start:'2026-12-11T06:00',due_cents:7000},{id:1,start:'2026-12-10T06:00',due_cents:7000}];
+const allocations=n=>JSON.parse(JSON.stringify(context.allocatePayment(balances,n)));
+assert.deepEqual(allocations(14000),[{stay_id:1,amount:'70.00'},{stay_id:2,amount:'70.00'}]);
+assert.deepEqual(allocations(9000),[{stay_id:1,amount:'70.00'},{stay_id:2,amount:'20.00'}]);
+assert.deepEqual(allocations(1),[{stay_id:1,amount:'0.01'}]);
+for(const invalid of [0,-1,14001,NaN,1.1])assert.throws(()=>context.allocatePayment(balances,invalid));
+console.log('OK: recebimento unico total/parcial, ordem cronologica, centavos e limites');
