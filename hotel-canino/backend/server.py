@@ -43,12 +43,17 @@ def init():
   if DATABASE_URL: c.execute('ALTER TABLE stays ADD COLUMN IF NOT EXISTS rate_cents INTEGER NOT NULL DEFAULT 11000')
   elif 'rate_cents' not in [r['name'] for r in c.execute('PRAGMA table_info(stays)')]: c.execute('ALTER TABLE stays ADD COLUMN rate_cents INTEGER NOT NULL DEFAULT 11000')
 
-  migrations={'settings':{'day_start':"TEXT NOT NULL DEFAULT '06:00'",'night_start':"TEXT NOT NULL DEFAULT '18:00'"},'dogs':{'day_rate_cents':'INTEGER NOT NULL DEFAULT 7000','night_rate_cents':'INTEGER NOT NULL DEFAULT 7000'},'stays':{'day_rate_cents':'INTEGER','night_rate_cents':'INTEGER','event_name':'TEXT','day_units':'INTEGER','night_units':'INTEGER'}}
+  existing_stay_columns={r['column_name'] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='stays'")} if DATABASE_URL else {r['name'] for r in c.execute('PRAGMA table_info(stays)')}
+  migrate_confirmation='confirmation_status' not in existing_stay_columns
+  migrations={'settings':{'day_start':"TEXT NOT NULL DEFAULT '06:00'",'night_start':"TEXT NOT NULL DEFAULT '18:00'"},'dogs':{'day_rate_cents':'INTEGER NOT NULL DEFAULT 7000','night_rate_cents':'INTEGER NOT NULL DEFAULT 7000'},'stays':{'day_rate_cents':'INTEGER','night_rate_cents':'INTEGER','event_name':'TEXT','day_units':'INTEGER','night_units':'INTEGER','confirmation_status':"TEXT NOT NULL DEFAULT 'planned'",'confirmed_at':'TEXT','confirmation_source':'TEXT'}}
   for table,columns in migrations.items():
    existing=[] if DATABASE_URL else [r['name'] for r in c.execute('PRAGMA table_info('+table+')')]
    for column,definition in columns.items():
     if DATABASE_URL: c.execute('ALTER TABLE '+table+' ADD COLUMN IF NOT EXISTS '+column+' '+definition)
     elif column not in existing: c.execute('ALTER TABLE '+table+' ADD COLUMN '+column+' '+definition)
+  if migrate_confirmation:
+   c.execute("UPDATE stays SET confirmation_status='confirmed',confirmed_at=?,confirmation_source='historical'",(datetime.datetime.now(datetime.timezone.utc).isoformat(),))
+  c.execute(f'CREATE TABLE IF NOT EXISTS payment_batches(id {identity},request_key TEXT NOT NULL UNIQUE,payload_json TEXT NOT NULL,created TEXT NOT NULL)')
   backup_jobs.init(c,identity)
 
 def period_units(start,end,day_start='06:00',night_start='18:00'):
@@ -94,7 +99,7 @@ def state(c):
   stay['due_cents']=max(0,stay['total_cents']-stay['paid_cents'])
   stay['credit_cents']=max(0,stay['paid_cents']-stay['total_cents'])
   stay['payment_status']='paid' if stay['due_cents']==0 else 'partial' if stay['paid_cents'] else 'unpaid'
- data['finance']={'total_cents':sum(x['total_cents'] for x in data['stays']),'paid_cents':sum(x['paid_cents'] for x in data['stays']),'due_cents':sum(x['due_cents'] for x in data['stays']),'credit_cents':sum(x['credit_cents'] for x in data['stays'])}
+ data['finance']={'total_cents':sum(x['total_cents'] for x in data['stays'] if x['confirmation_status']=='confirmed'),'paid_cents':sum(x['paid_cents'] for x in data['stays'] if x['confirmation_status']=='confirmed'),'due_cents':sum(x['due_cents'] for x in data['stays'] if x['confirmation_status']=='confirmed'),'credit_cents':sum(x['credit_cents'] for x in data['stays'] if x['confirmation_status']=='confirmed')}
  return data
 
 def storage_report(c):
@@ -109,20 +114,25 @@ def storage_report(c):
  used=DB.stat().st_size if DB.exists() else 0
  used+=sum(Path(str(DB)+suffix).stat().st_size for suffix in ['-wal'] if Path(str(DB)+suffix).exists())
  tables=[]
- for name in ['dogs','stays','payments','events','settings','backup_schedule','backup_runs']:
+ for name in ['dogs','stays','payments','events','settings','payment_batches','backup_schedule','backup_runs']:
   count=c.execute('SELECT COUNT(*) AS count FROM '+name).fetchone()['count']
   tables.append({'name':name,'total_bytes':None,'data_bytes':None,'index_bytes':None,'estimated_rows':count})
  return {'generated_at':generated,'engine':'SQLite','provider':'Computador local','used_bytes':used,'limit_bytes':None,'remaining_bytes':None,'used_percent':None,'tables':tables,'measurement':'Tamanho do arquivo SQLite e WAL','note':'Ambiente local: não usa a cota da Neon. O espaço disponível do plano de nuvem não se aplica a este banco.'}
 
-def finance_selection(data,date_from=None,date_to=None,date_field='start',owner=None,stay_id=None):
+def finance_selection(data,date_from=None,date_to=None,date_field='start',owner=None,stay_id=None,dog_id=None,payment_filter='all',flow='confirmed'):
  if date_field not in ('start','end'): raise ValueError('Referência de data inválida.')
  if bool(date_from)!=bool(date_to): raise ValueError('Informe início e fim do período.')
  if date_from:
   first=datetime.date.fromisoformat(date_from);last=datetime.date.fromisoformat(date_to)
   if first.isoformat()!=date_from or last.isoformat()!=date_to or first>last: raise ValueError('Período inválido.')
- stays=[s for s in data['stays'] if (not date_from or date_from<=s[date_field][:10]<=date_to) and (not owner or s['owner']==owner) and (stay_id is None or s['id']==stay_id)]
+ if flow not in ('confirmed','planned') or payment_filter not in ('all','due','paid'): raise ValueError('Filtro financeiro inválido.')
+ stays=[s for s in data['stays'] if s.get('confirmation_status','confirmed')==flow and (dog_id is None or s['dog_id']==dog_id) and (payment_filter=='all' or (s['due_cents']>0 if payment_filter=='due' else s['payment_status']=='paid')) and (not date_from or date_from<=s[date_field][:10]<=date_to) and (not owner or s['owner']==owner) and (stay_id is None or s['id']==stay_id)]
  ids={s['id'] for s in stays}
- return {**data,'stays':stays,'payments':[p for p in data['payments'] if p['stay_id'] in ids],'finance':{key:sum(s.get(key,0) for s in stays) for key in ('total_cents','paid_cents','due_cents','credit_cents')}}
+ return {**data,'selection':{'date_from':date_from,'date_to':date_to,'flow':flow},'stays':stays,'payments':[p for p in data['payments'] if p['stay_id'] in ids],'finance':{key:sum(s.get(key,0) for s in stays) for key in ('total_cents','paid_cents','due_cents','credit_cents')}}
+
+def query_selection(data,query):
+ value=lambda key,default=None:query.get(key,[default])[0]
+ return finance_selection(data,value('date_from'),value('date_to'),value('date_field','start'),value('owner'),int(value('stay_id')) if value('stay_id') else None,int(value('dog_id')) if value('dog_id') else None,value('payment_filter','all'),value('flow','confirmed'))
 
 def export_excel(data,dog_id=None):
  from openpyxl import Workbook
@@ -152,12 +162,51 @@ def export_excel(data,dog_id=None):
  summary.append(['TOTAL DO FILTRO','',sum(r[2] for r in groups),sum(r[3] for r in groups),sum(r[4] for r in groups),sum(r[5] for r in groups)])
  for c in summary[summary.max_row]:c.font=Font(bold=True)
  for i in [3,4,5,6]:summary.cell(summary.max_row,i).number_format='"R$" #,##0.00'
- sheet('Estadias',['ID','Cliente','Cão','Entrada','Saída','Dias','Noites','Valor do dia','Valor da noite','Total','Pago','Saldo','Pagamento','Evento'],[[s['id'],s['owner'],s['name'],s['start'],s['end'],s['day_units'] if not s['legacy_pricing'] else 0,s['night_units'] if not s['legacy_pricing'] else s['nights'],(s['day_rate_cents'] or 0)/100,(s['night_rate_cents'] if not s['legacy_pricing'] else s['rate_cents'])/100,s['total_cents']/100,s['paid_cents']/100,s['due_cents']/100,{'paid':'Pago','partial':'Parcial','unpaid':'Em aberto'}[s['payment_status']],s['event_name'] or ''] for s in stays],[8,9,10,11,12])
+ sheet('Estadias',['ID','Cliente','Cão','Entrada','Saída','Dias','Noites','Valor do dia','Valor da noite','Total','Pago','Saldo','Pagamento','Evento','Confirmação'],[[s['id'],s['owner'],s['name'],s['start'],s['end'],s['day_units'] if not s['legacy_pricing'] else 0,s['night_units'] if not s['legacy_pricing'] else s['nights'],(s['day_rate_cents'] or 0)/100,(s['night_rate_cents'] if not s['legacy_pricing'] else s['rate_cents'])/100,s['total_cents']/100,s['paid_cents']/100,s['due_cents']/100,{'paid':'Pago','partial':'Parcial','unpaid':'Em aberto'}[s['payment_status']],s['event_name'] or '',s.get('confirmation_status','confirmed')] for s in stays],[8,9,10,11,12])
  sheet('Recebimentos',['ID','Estadia','Cliente','Cão','Data','Valor recebido','Forma','Observações'],[[p['id'],p['stay_id'],ids[p['stay_id']]['owner'],ids[p['stay_id']]['name'],p['paid_on'],p['amount_cents']/100,p['method'],p['note'] or ''] for p in data['payments'] if p['stay_id'] in ids],[6])
+ selection=data.get('selection',{});first=selection.get('date_from');last=selection.get('date_to')
+ within=lambda day:not first or first<=day<=last
+ cash=[]
+ for stay in stays:
+  if stay['due_cents'] and within(stay['end'][:10]): cash.append(['Planejado',stay['end'][:10],stay['id'],stay['owner'],stay['name'],stay['due_cents']/100,'Saldo previsto na saída'])
+ for payment in data['payments']:
+  if payment['stay_id'] in ids and within(payment['paid_on']):
+   stay=ids[payment['stay_id']];cash.append(['Realizado',payment['paid_on'],stay['id'],stay['owner'],stay['name'],payment['amount_cents']/100,'Recebimento registrado'])
+ sheet('Fluxo de caixa',['Fluxo','Data','Estadia','Tutor','Cão','Valor','Referência'],sorted(cash,key=lambda r:(r[1],r[0],r[2])),[6])
  output=BytesIO();wb.save(output);return output.getvalue()
 
+def register_batch(c,d,now):
+ key=str(d.get('request_key','')).strip()
+ if not key or len(key)>80: raise ValueError('Identificação do pagamento inválida.')
+ entries=d.get('allocations',[])
+ if not isinstance(entries,list) or not 1<=len(entries)<=100: raise ValueError('Selecione de 1 a 100 estadias.')
+ allocations=sorted([(int(x['stay_id']),cents(x['amount'])) for x in entries])
+ if len({x[0] for x in allocations})!=len(allocations) or any(x[1]<=0 for x in allocations): raise ValueError('Seleção de pagamentos inválida.')
+ paid_on=datetime.date.fromisoformat(d['paid_on']).isoformat();method=str(d.get('method',''));note=str(d.get('note','')).strip()
+ if method not in ['Pix','Dinheiro','Cartão de débito','Cartão de crédito','Transferência','Outro']: raise ValueError('Selecione a forma de pagamento.')
+ payload=json.dumps([allocations,paid_on,method,note],ensure_ascii=False,separators=(',',':'))
+ def replay():
+  old=c.execute('SELECT payload_json FROM payment_batches WHERE request_key=?',(key,)).fetchone()
+  if old and old['payload_json']!=payload: raise ValueError('Pagamento já registrado com outros dados.')
+  return bool(old)
+ if replay(): return
+ locked=[]
+ for stay_id,amount in allocations:
+  row=c.execute('SELECT stays.*,dogs.owner FROM stays JOIN dogs ON dogs.id=stays.dog_id WHERE stays.id=?'+(' FOR UPDATE OF stays' if DATABASE_URL else ''),(stay_id,)).fetchone()
+  if not row or row['confirmation_status']!='confirmed': raise ValueError('Selecione somente estadias confirmadas.')
+  locked.append(dict(row))
+ if replay(): return
+ if len({x['owner'] for x in locked})!=1: raise ValueError('Selecione estadias de um único tutor por pagamento.')
+ for stay,(_,amount) in zip(locked,allocations):
+  total=(datetime.date.fromisoformat(stay['end'][:10])-datetime.date.fromisoformat(stay['start'][:10])).days*stay['rate_cents'] if stay['day_units'] is None else stay['day_units']*stay['day_rate_cents']+stay['night_units']*stay['night_rate_cents']
+  paid=c.execute('SELECT COALESCE(SUM(amount_cents),0) AS paid FROM payments WHERE stay_id=?',(stay['id'],)).fetchone()['paid']
+  if amount>total-paid: raise ValueError('O pagamento excede o saldo da estadia #'+str(stay['id'])+'. Atualize a seleção.')
+ c.execute('INSERT INTO payment_batches(request_key,payload_json,created) VALUES(?,?,?)',(key,payload,now))
+ for stay_id,amount in allocations:
+  c.execute('INSERT INTO payments(stay_id,amount_cents,paid_on,method,note,request_key,created) VALUES(?,?,?,?,?,?,?)',(stay_id,amount,paid_on,method,note,key+':'+str(stay_id),now))
+
 BACKUP_LOCK=threading.Lock()
-BACKUP_TABLES=('dogs','stays','payments','events','settings')+backup_jobs.TABLES
+BACKUP_TABLES=('dogs','stays','payments','events','settings','payment_batches')+backup_jobs.TABLES
 
 def backup_config():
  repo=os.environ.get('BACKUP_GITHUB_REPOSITORY','rlucca2014/titio-cachorrao-backups')
@@ -176,13 +225,14 @@ def restore_snapshot(c,snapshot):
   if table not in ('settings','backup_schedule') and c.execute('SELECT COUNT(*) AS n FROM '+table).fetchone()['n']: raise ValueError('Restauração permitida somente em banco vazio.')
  c.execute('DELETE FROM settings')
  if 'backup_schedule' in tables: c.execute('DELETE FROM backup_schedule')
- for table in ('dogs','stays','events','settings','payments','backup_schedule','backup_runs'):
+ for table in ('dogs','stays','events','settings','payments','payment_batches','backup_schedule','backup_runs'):
   if table not in tables: continue
   if DATABASE_URL:
    columns={r['column_name'] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=?",(table,))}
   else: columns={r['name'] for r in c.execute('PRAGMA table_info('+table+')')}
   for row in tables[table]:
    if not row or not set(row)<=columns: raise ValueError('Colunas incompatíveis no backup.')
+   if table=='stays' and 'confirmation_status' not in row: row={**row,'confirmation_status':'confirmed','confirmation_source':'historical'}
    keys=list(row);c.execute('INSERT INTO '+table+'('+','.join(keys)+') VALUES('+','.join('?' for k in keys)+')',[row[k] for k in keys])
   if DATABASE_URL and table not in ('settings','backup_schedule'):
    c.execute("SELECT setval(pg_get_serial_sequence(?, 'id'), COALESCE(MAX(id),1), COUNT(*)>0) FROM "+table,(table,))
@@ -233,13 +283,13 @@ class Handler(SimpleHTTPRequestHandler):
     stay_id=int(query['stay_id'][0]) if query.get('stay_id') else None
     owner=query.get('owner',[None])[0]
     excel=urlparse(self.path).path.endswith('.xlsx')
-    with connect() as c: content=(tutor_excel if excel else tutor_pdf)(state(c),dog_id,owner,stay_id)
+    with connect() as c: content=(tutor_excel if excel else tutor_pdf)(query_selection(state(c),query),dog_id,owner,stay_id)
     self.send_response(200);self.send_header('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' if excel else 'application/pdf');self.send_header('Cache-Control','no-store');self.send_header('Content-Disposition','attachment; filename=Titio-Cachorrao-relatorio-tutor.'+('xlsx' if excel else 'pdf'));self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content)
    except (ValueError,KeyError) as e: self.send_json({'error':str(e)},400)
   elif urlparse(self.path).path=='/api/export.xlsx':
    try:
     query=parse_qs(urlparse(self.path).query);selected=query.get('dog_id',[None])[0]
-    with connect() as c: content=export_excel(finance_selection(state(c),query.get('date_from',[None])[0],query.get('date_to',[None])[0],query.get('date_field',['start'])[0],query.get('owner',[None])[0],int(query['stay_id'][0]) if query.get('stay_id') else None),int(selected) if selected else None)
+    with connect() as c: content=export_excel(query_selection(state(c),query))
     self.send_response(200);self.send_header('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');self.send_header('Content-Disposition','attachment; filename=Titio-Cachorrao-financeiro.xlsx');self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content)
    except ValueError: self.send_json({'error':'Filtro inválido'},400)
   elif self.path=='/api/state':
@@ -306,7 +356,7 @@ class Handler(SimpleHTTPRequestHandler):
       if not current: raise ValueError('Estadia não encontrada.')
       if int(current['dog_id'])!=int(d['dog_id']): raise ValueError('Não é possível trocar o cão de uma estadia.')
      for other in c.execute('SELECT * FROM stays WHERE dog_id=?',(d['dog_id'],)):
-      if current and other['id']==current['id']: continue
+      if other['confirmation_status']=='cancelled' or (current and other['id']==current['id']): continue
       if datetime.datetime.fromisoformat(other['start'])<end and datetime.datetime.fromisoformat(other['end'])>start: raise ValueError('Este cão já tem uma estadia no período.')
      day=cents(d['day_rate'] or '70') if 'day_rate' in d else (current['day_rate_cents'] if current and current['day_rate_cents'] is not None else dog['day_rate_cents'])
      night=cents(d['night_rate'] or '70') if 'night_rate' in d else (current['night_rate_cents'] if current and current['night_rate_cents'] is not None else dog['night_rate_cents'])
@@ -315,9 +365,20 @@ class Handler(SimpleHTTPRequestHandler):
      values=[start.isoformat(timespec='minutes'),end.isoformat(timespec='minutes'),day,night,str(d.get('event_name','')).strip()]+units
      if current: c.execute('UPDATE stays SET start=?,end=?,day_rate_cents=?,night_rate_cents=?,event_name=?,day_units=?,night_units=? WHERE id=?',values+[current['id']])
      else: c.execute('INSERT INTO stays(start,end,day_rate_cents,night_rate_cents,event_name,day_units,night_units,dog_id,rate_cents) VALUES(?,?,?,?,?,?,?,?,?)',values+[dog['id'],night])
+    elif self.path=='/api/stays/confirmation':
+     stay=c.execute('SELECT * FROM stays WHERE id=?'+(' FOR UPDATE' if DATABASE_URL else ''),(int(d['id']),)).fetchone()
+     if not stay: raise ValueError('Estadia não encontrada.')
+     action=d.get('action');status={'confirm':'confirmed','cancel':'cancelled','reopen':'planned'}.get(action)
+     if not status: raise ValueError('Confirmação inválida.')
+     if status!='confirmed' and c.execute('SELECT COUNT(*) AS n FROM payments WHERE stay_id=?',(stay['id'],)).fetchone()['n']: raise ValueError('Estadia com pagamentos deve permanecer confirmada.')
+     if status=='confirmed' and stay['confirmation_status']=='cancelled': raise ValueError('Reabra a estadia antes de confirmar.')
+     c.execute('UPDATE stays SET confirmation_status=?,confirmed_at=?,confirmation_source=? WHERE id=?',(status,now if status=='confirmed' else None,'operator',stay['id']))
+    elif self.path=='/api/payments/batch':
+     register_batch(c,d,now)
     elif self.path=='/api/payments':
      stay=c.execute('SELECT * FROM stays WHERE id=?'+(' FOR UPDATE' if DATABASE_URL else ''),(d['stay_id'],)).fetchone()
      if not stay: raise ValueError('Estadia não encontrada.')
+     if stay['confirmation_status']!='confirmed': raise ValueError('Confirme a estadia na Operação antes de registrar pagamentos.')
      key=str(d.get('request_key','')).strip()
      if not key or len(key)>100: raise ValueError('Identificação do pagamento inválida. Reabra o formulário.')
      existing=c.execute('SELECT * FROM payments WHERE request_key=?',(key,)).fetchone()
