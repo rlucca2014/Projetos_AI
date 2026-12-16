@@ -45,7 +45,7 @@ def init():
 
   existing_stay_columns={r['column_name'] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='stays'")} if DATABASE_URL else {r['name'] for r in c.execute('PRAGMA table_info(stays)')}
   migrate_confirmation='confirmation_status' not in existing_stay_columns
-  migrations={'settings':{'day_start':"TEXT NOT NULL DEFAULT '06:00'",'night_start':"TEXT NOT NULL DEFAULT '18:00'"},'dogs':{'day_rate_cents':'INTEGER NOT NULL DEFAULT 7000','night_rate_cents':'INTEGER NOT NULL DEFAULT 7000'},'stays':{'day_rate_cents':'INTEGER','night_rate_cents':'INTEGER','event_name':'TEXT','day_units':'INTEGER','night_units':'INTEGER','confirmation_status':"TEXT NOT NULL DEFAULT 'planned'",'confirmed_at':'TEXT','confirmation_source':'TEXT'}}
+  migrations={'settings':{'day_start':"TEXT NOT NULL DEFAULT '06:00'",'night_start':"TEXT NOT NULL DEFAULT '18:00'"},'dogs':{'day_rate_cents':'INTEGER NOT NULL DEFAULT 7000','night_rate_cents':'INTEGER NOT NULL DEFAULT 7000'},'stays':{'day_rate_cents':'INTEGER','night_rate_cents':'INTEGER','event_name':'TEXT','day_units':'INTEGER','night_units':'INTEGER','confirmation_status':"TEXT NOT NULL DEFAULT 'planned'",'confirmed_at':'TEXT','confirmation_source':'TEXT','transport_service':"TEXT NOT NULL DEFAULT 'none'",'transport_cents':'INTEGER NOT NULL DEFAULT 0'}}
   for table,columns in migrations.items():
    existing=[] if DATABASE_URL else [r['name'] for r in c.execute('PRAGMA table_info('+table+')')]
    for column,definition in columns.items():
@@ -83,6 +83,14 @@ def cents(value):
  if not amount.is_finite() or amount<0 or amount>100000 or amount!=amount.quantize(Decimal('0.01')): raise ValueError('Informe valor entre zero e R$ 100.000, com até duas casas decimais.')
  return int(amount*100)
 
+TRANSPORT_LABELS={'none':'Sem transporte','pickup':'Buscar no tutor','dropoff':'Levar ao tutor','round_trip':'Leva e traz'}
+
+def lodging_total(stay):
+ return (datetime.date.fromisoformat(stay['end'][:10])-datetime.date.fromisoformat(stay['start'][:10])).days*stay['rate_cents'] if stay['day_units'] is None else stay['day_units']*stay['day_rate_cents']+stay['night_units']*stay['night_rate_cents']
+
+def stay_total(stay):
+ return lodging_total(stay)+(stay['transport_cents'] or 0)
+
 def state(c):
  data={k:[dict(r) for r in c.execute(q)] for k,q in {'dogs':'SELECT * FROM dogs ORDER BY id DESC','stays':'SELECT stays.*,dogs.name,dogs.owner FROM stays JOIN dogs ON dogs.id=stays.dog_id ORDER BY stays.id DESC','events':'SELECT * FROM events ORDER BY id DESC LIMIT 10','payments':'SELECT * FROM payments ORDER BY id DESC'}.items()}
  data['rate_cents']=c.execute('SELECT rate_cents FROM settings WHERE id=1').fetchone()['rate_cents']
@@ -94,7 +102,9 @@ def state(c):
   stay['status']='reserved' if local_now<start else 'departed' if local_now>=end else 'present'
   stay['nights']=(datetime.date.fromisoformat(stay['end'][:10])-datetime.date.fromisoformat(stay['start'][:10])).days
   stay['legacy_pricing']=stay.get('day_units') is None
-  stay['total_cents']=stay['nights']*stay['rate_cents'] if stay['legacy_pricing'] else stay['day_units']*stay['day_rate_cents']+stay['night_units']*stay['night_rate_cents']
+  stay['lodging_cents']=lodging_total(stay)
+  stay['total_cents']=stay_total(stay)
+  stay['transport_label']=TRANSPORT_LABELS[stay['transport_service']]
   stay['paid_cents']=sum(p['amount_cents'] for p in data['payments'] if p['stay_id']==stay['id'])
   stay['due_cents']=max(0,stay['total_cents']-stay['paid_cents'])
   stay['credit_cents']=max(0,stay['paid_cents']-stay['total_cents'])
@@ -162,7 +172,7 @@ def export_excel(data,dog_id=None):
  summary.append(['TOTAL DO FILTRO','',sum(r[2] for r in groups),sum(r[3] for r in groups),sum(r[4] for r in groups),sum(r[5] for r in groups)])
  for c in summary[summary.max_row]:c.font=Font(bold=True)
  for i in [3,4,5,6]:summary.cell(summary.max_row,i).number_format='"R$" #,##0.00'
- sheet('Estadias',['ID','Cliente','Cão','Entrada','Saída','Dias','Noites','Valor do dia','Valor da noite','Total','Pago','Saldo','Pagamento','Evento','Confirmação'],[[s['id'],s['owner'],s['name'],s['start'],s['end'],s['day_units'] if not s['legacy_pricing'] else 0,s['night_units'] if not s['legacy_pricing'] else s['nights'],(s['day_rate_cents'] or 0)/100,(s['night_rate_cents'] if not s['legacy_pricing'] else s['rate_cents'])/100,s['total_cents']/100,s['paid_cents']/100,s['due_cents']/100,{'paid':'Pago','partial':'Parcial','unpaid':'Em aberto'}[s['payment_status']],s['event_name'] or '',s.get('confirmation_status','confirmed')] for s in stays],[8,9,10,11,12])
+ sheet('Estadias',['ID','Cliente','Cão','Entrada','Saída','Dias','Noites','Valor do dia','Valor da noite','Total','Pago','Saldo','Pagamento','Evento','Confirmação','Serviço de transporte','Valor do transporte','Hospedagem'],[[s['id'],s['owner'],s['name'],s['start'],s['end'],s['day_units'] if not s['legacy_pricing'] else 0,s['night_units'] if not s['legacy_pricing'] else s['nights'],(s['day_rate_cents'] or 0)/100,(s['night_rate_cents'] if not s['legacy_pricing'] else s['rate_cents'])/100,s['total_cents']/100,s['paid_cents']/100,s['due_cents']/100,{'paid':'Pago','partial':'Parcial','unpaid':'Em aberto'}[s['payment_status']],s['event_name'] or '',s.get('confirmation_status','confirmed'),s.get('transport_label','Sem transporte'),s.get('transport_cents',0)/100,s.get('lodging_cents',s['total_cents'])/100] for s in stays],[8,9,10,11,12,17,18])
  sheet('Recebimentos',['ID','Estadia','Cliente','Cão','Data','Valor recebido','Forma','Observações'],[[p['id'],p['stay_id'],ids[p['stay_id']]['owner'],ids[p['stay_id']]['name'],p['paid_on'],p['amount_cents']/100,p['method'],p['note'] or ''] for p in data['payments'] if p['stay_id'] in ids],[6])
  selection=data.get('selection',{});first=selection.get('date_from');last=selection.get('date_to')
  within=lambda day:not first or first<=day<=last
@@ -198,7 +208,7 @@ def register_batch(c,d,now):
  if replay(): return
  if len({x['owner'] for x in locked})!=1: raise ValueError('Selecione estadias de um único tutor por pagamento.')
  for stay,(_,amount) in zip(locked,allocations):
-  total=(datetime.date.fromisoformat(stay['end'][:10])-datetime.date.fromisoformat(stay['start'][:10])).days*stay['rate_cents'] if stay['day_units'] is None else stay['day_units']*stay['day_rate_cents']+stay['night_units']*stay['night_rate_cents']
+  total=stay_total(stay)
   paid=c.execute('SELECT COALESCE(SUM(amount_cents),0) AS paid FROM payments WHERE stay_id=?',(stay['id'],)).fetchone()['paid']
   if amount>total-paid: raise ValueError('O pagamento excede o saldo da estadia #'+str(stay['id'])+'. Atualize a seleção.')
  c.execute('INSERT INTO payment_batches(request_key,payload_json,created) VALUES(?,?,?)',(key,payload,now))
@@ -362,9 +372,13 @@ class Handler(SimpleHTTPRequestHandler):
      night=cents(d['night_rate'] or '70') if 'night_rate' in d else (current['night_rate_cents'] if current and current['night_rate_cents'] is not None else dog['night_rate_cents'])
      settings=c.execute('SELECT day_start,night_start FROM settings WHERE id=1').fetchone()
      units=period_units(start,end,settings['day_start'],settings['night_start'])
-     values=[start.isoformat(timespec='minutes'),end.isoformat(timespec='minutes'),day,night,str(d.get('event_name','')).strip()]+units
-     if current: c.execute('UPDATE stays SET start=?,end=?,day_rate_cents=?,night_rate_cents=?,event_name=?,day_units=?,night_units=? WHERE id=?',values+[current['id']])
-     else: c.execute('INSERT INTO stays(start,end,day_rate_cents,night_rate_cents,event_name,day_units,night_units,dog_id,rate_cents) VALUES(?,?,?,?,?,?,?,?,?)',values+[dog['id'],night])
+     transport=str(d.get('transport_service',current['transport_service'] if current else 'none'))
+     if transport not in TRANSPORT_LABELS: raise ValueError('Selecione um serviço de transporte válido.')
+     transport_cents=cents(d.get('transport_amount') or '0') if 'transport_amount' in d else (current['transport_cents'] if current else 0)
+     if transport=='none': transport_cents=0
+     values=[start.isoformat(timespec='minutes'),end.isoformat(timespec='minutes'),day,night,str(d.get('event_name','')).strip()]+units+[transport,transport_cents]
+     if current: c.execute('UPDATE stays SET start=?,end=?,day_rate_cents=?,night_rate_cents=?,event_name=?,day_units=?,night_units=?,transport_service=?,transport_cents=? WHERE id=?',values+[current['id']])
+     else: c.execute('INSERT INTO stays(start,end,day_rate_cents,night_rate_cents,event_name,day_units,night_units,transport_service,transport_cents,dog_id,rate_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?)',values+[dog['id'],night])
     elif self.path=='/api/stays/confirmation':
      stay=c.execute('SELECT * FROM stays WHERE id=?'+(' FOR UPDATE' if DATABASE_URL else ''),(int(d['id']),)).fetchone()
      if not stay: raise ValueError('Estadia não encontrada.')
@@ -389,7 +403,7 @@ class Handler(SimpleHTTPRequestHandler):
      if existing:
       if existing['stay_id']!=stay['id'] or existing['amount_cents']!=amount or existing['paid_on']!=paid_on or existing['method']!=method: raise ValueError('Este pagamento já foi registrado com outros dados.')
      else:
-      total=(datetime.date.fromisoformat(stay['end'][:10])-datetime.date.fromisoformat(stay['start'][:10])).days*stay['rate_cents'] if stay['day_units'] is None else stay['day_units']*stay['day_rate_cents']+stay['night_units']*stay['night_rate_cents']
+      total=stay_total(stay)
       paid=c.execute('SELECT COALESCE(SUM(amount_cents),0) AS paid FROM payments WHERE stay_id=?',(stay['id'],)).fetchone()['paid']
       if amount>total-paid: raise ValueError('O pagamento excede o saldo desta estadia. Atualize a página e confira o valor.')
       c.execute('INSERT INTO payments(stay_id,amount_cents,paid_on,method,note,request_key,created) VALUES(?,?,?,?,?,?,?)',(stay['id'],amount,paid_on,method,str(d.get('note','')).strip(),key,now))
