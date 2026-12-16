@@ -155,6 +155,14 @@ O mesmo relatório para o tutor também pode ser baixado em Excel (.xlsx), pelo 
 
 ## Confirmação e financeiro (14/12/2026)
 
+### Creche e valores separados no financeiro (16/12/2026)
+
+O menu **Creche** tem página própria, separada da Operação do hotel. Em **Nova diária de creche**, escolha um cão já cadastrado, a data, o valor da diária e o transporte opcional (buscar, levar ou leva e traz). Uma diária representa uma única data, sem noite; o registro usa 08h às 18h. O valor começa com o preço diurno do cão e pode ser negociado por registro. Campo vazio assume R$ 70,00. O transporte tem valor total próprio, somado uma única vez. Para vários dias, cadastre uma diária por data. A confirmação de presença inclui o registro no contas a receber; planejadas e não realizadas seguem as mesmas regras do hotel.
+
+O financeiro compartilha os filtros de toda a página e permite selecionar **Hotel e creche**, somente **Hotel** ou somente **Creche**. Por cliente/cão e por registro, as colunas **Diárias**, **Transporte** e **Total** discriminam as cobranças. O total e o saldo incluem os dois serviços, assim como a baixa única e os pagamentos parciais. PDF e Excel identificam os registros de creche e o transporte. O valor pago é controlado sobre o total do registro, sem destinar automaticamente um pagamento parcial a uma categoria de cobrança.
+
+Registros existentes continuam como Hotel. O campo `service_type` aceita `hotel` (padrão) e `daycare`; a creche exige entrada e saída no mesmo dia e calcula uma diária e zero noites, independentemente dos limites diurnos/noturnos do hotel. Não é permitido transformar um registro existente de hotel em creche ou vice-versa. O sistema bloqueia períodos sobrepostos do mesmo cão, incluindo hotel e creche. Backups e restaurações incluem o tipo de serviço. Teste: `python tests/test_daycare.py`.
+
 ### Transporte e atualização dos cadastros (16/12/2026)
 
 Ao criar ou editar uma estadia, selecione **Sem transporte**, **Buscar no tutor**, **Levar ao tutor** ou **Leva e traz** e informe o valor total do serviço. O preço do transporte é cobrado uma vez por estadia e somado à hospedagem. Não há preço de transporte predefinido. Os relatórios PDF/Excel discriminam o serviço, seu valor e a hospedagem; o financeiro e as baixas usam o total combinado. Remover o serviço zera sua cobrança e recalcula saldo ou crédito, preservando pagamentos anteriores. Estadias antigas começam sem transporte e sem cobrança adicional.
