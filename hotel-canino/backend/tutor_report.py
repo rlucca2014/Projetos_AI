@@ -100,14 +100,14 @@ def tutor_pdf(data, dog_id=None, owner=None, stay_id=None):
     if not stays:
         story += [Spacer(1,18),p('Não há estadias cadastradas para esta seleção.')]
     for stay in stays:
-        label = 'Estadia #' + str(stay['id']) + ' - ' + stay['name']
+        label = ('Creche #' if stay.get('service_type')=='daycare' else 'Estadia #') + str(stay['id']) + ' - ' + stay['name']
         label += ' (planejada, não confirmada)' if stay.get('confirmation_status')=='planned' else ' (confirmada)'
         dates = table([['Entrada (check-in)','Saída (check-out)'],[date(stay['start']),date(stay['end'])]],[width/2,width/2],True)
         story += [p(label,'StayHotel'),dates,Spacer(1,6)]
         if stay.get('legacy_pricing'):
             rows = [['Período','Quantidade','Valor unitário','Subtotal'],['Noites (histórico)',stay['nights'],money(stay['rate_cents']),money(stay.get('lodging_cents',stay['total_cents']))]]
         else:
-            rows = [['Período','Quantidade','Valor unitário','Subtotal'],['Dia',stay['day_units'],money(stay['day_rate_cents']),money(stay['day_units']*stay['day_rate_cents'])],['Noite',stay['night_units'],money(stay['night_rate_cents']),money(stay['night_units']*stay['night_rate_cents'])]]
+            rows = [['Período','Quantidade','Valor unitário','Subtotal'],['Diária de creche' if stay.get('service_type')=='daycare' else 'Dia',stay['day_units'],money(stay['day_rate_cents']),money(stay['day_units']*stay['day_rate_cents'])],['Noite',stay['night_units'],money(stay['night_rate_cents']),money(stay['night_units']*stay['night_rate_cents'])]]
         if stay.get('transport_service','none')!='none': rows.append([stay['transport_label'],1,money(stay['transport_cents']),money(stay['transport_cents'])])
         story.append(table(rows,[width*.28,width*.16,width*.28,width*.28],True))
         settlement = 'Total: ' + money(stay['total_cents']) + ' | Pago: ' + money(stay['paid_cents']) + ' | Saldo: ' + money(stay['due_cents'])
@@ -162,17 +162,17 @@ def tutor_excel(data, dog_id=None, owner=None, stay_id=None):
     summary.column_dimensions['A'].width = 42; summary.column_dimensions['B'].width = 76
     summary.freeze_panes = 'B6'
     ws = wb.create_sheet('Estadias')
-    heading(ws,['Estadia','Tutor','Cão','Entrada (check-in)','Saída (check-out)','Dias','Noites','Valor do dia','Valor da noite','Subtotal dia','Subtotal noite','Total','Pago','Saldo a pagar','Pago a maior','Situação','Informação de horário','Confirmação','Serviço de transporte','Valor do transporte','Hospedagem'])
+    heading(ws,['Estadia','Tutor','Cão','Entrada (check-in)','Saída (check-out)','Dias','Noites','Valor do dia','Valor da noite','Subtotal dia','Subtotal noite','Total','Pago','Saldo a pagar','Pago a maior','Situação','Informação de horário','Confirmação','Serviço de transporte','Valor do transporte','Hospedagem','Tipo de serviço'])
     for stay in stays:
         legacy = stay.get('legacy_pricing',False)
         days = 0 if legacy else stay['day_units']; nights = stay['nights'] if legacy else stay['night_units']
         day_rate = 0 if legacy else stay['day_rate_cents']; night_rate = stay['rate_cents'] if legacy else stay['night_rate_cents']
-        append(ws,[stay['id'],stay['owner'],stay['name'],dt(stay['start']),dt(stay['end']),days,nights,day_rate/100,night_rate/100,days*day_rate/100,nights*night_rate/100,stay['total_cents']/100,stay['paid_cents']/100,stay['due_cents']/100,stay.get('credit_cents',0)/100,'Prevista' if stay['status']=='reserved' else 'Em andamento' if stay['status']=='present' else 'Encerrada','Hora não informada' if 'T' not in stay['start'] or 'T' not in stay['end'] else 'Horário de Brasília',stay.get('confirmation_status','confirmed'),stay.get('transport_label','Sem transporte'),stay.get('transport_cents',0)/100,stay.get('lodging_cents',stay['total_cents'])/100])
+        append(ws,[stay['id'],stay['owner'],stay['name'],dt(stay['start']),dt(stay['end']),days,nights,day_rate/100,night_rate/100,days*day_rate/100,nights*night_rate/100,stay['total_cents']/100,stay['paid_cents']/100,stay['due_cents']/100,stay.get('credit_cents',0)/100,'Prevista' if stay['status']=='reserved' else 'Em andamento' if stay['status']=='present' else 'Encerrada','Hora não informada' if 'T' not in stay['start'] or 'T' not in stay['end'] else 'Horário de Brasília',stay.get('confirmation_status','confirmed'),stay.get('transport_label','Sem transporte'),stay.get('transport_cents',0)/100,stay.get('lodging_cents',stay['total_cents'])/100,stay.get('service_label','Hotel')])
         row = ws.max_row
         for col in (4,5): ws.cell(row,col).number_format = 'dd/mm/yyyy hh:mm' if isinstance(ws.cell(row,col).value,datetime.datetime) else 'dd/mm/yyyy'
         for col in (list(range(8,16))+[20,21]): ws.cell(row,col).number_format = cash
     ws.auto_filter.ref = ws.dimensions
-    for col in range(1,22): ws.column_dimensions[get_column_letter(col)].width = 24 if col in (2,3,4,5,17) else 19
+    for col in range(1,23): ws.column_dimensions[get_column_letter(col)].width = 24 if col in (2,3,4,5,17) else 19
     ps = wb.create_sheet('Pagamentos'); heading(ps,['Estadia','Tutor','Cão','Data do pagamento','Forma','Valor recebido'])
     ids = {s['id']:s for s in stays}
     for receipt in sorted(payments,key=lambda p:(p['paid_on'],p['id'])):
