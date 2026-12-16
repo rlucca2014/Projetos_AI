@@ -45,7 +45,7 @@ def init():
 
   existing_stay_columns={r['column_name'] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='stays'")} if DATABASE_URL else {r['name'] for r in c.execute('PRAGMA table_info(stays)')}
   migrate_confirmation='confirmation_status' not in existing_stay_columns
-  migrations={'settings':{'day_start':"TEXT NOT NULL DEFAULT '06:00'",'night_start':"TEXT NOT NULL DEFAULT '18:00'"},'dogs':{'day_rate_cents':'INTEGER NOT NULL DEFAULT 7000','night_rate_cents':'INTEGER NOT NULL DEFAULT 7000'},'stays':{'day_rate_cents':'INTEGER','night_rate_cents':'INTEGER','event_name':'TEXT','day_units':'INTEGER','night_units':'INTEGER','confirmation_status':"TEXT NOT NULL DEFAULT 'planned'",'confirmed_at':'TEXT','confirmation_source':'TEXT','transport_service':"TEXT NOT NULL DEFAULT 'none'",'transport_cents':'INTEGER NOT NULL DEFAULT 0'}}
+  migrations={'settings':{'day_start':"TEXT NOT NULL DEFAULT '06:00'",'night_start':"TEXT NOT NULL DEFAULT '18:00'"},'dogs':{'day_rate_cents':'INTEGER NOT NULL DEFAULT 7000','night_rate_cents':'INTEGER NOT NULL DEFAULT 7000'},'stays':{'day_rate_cents':'INTEGER','night_rate_cents':'INTEGER','event_name':'TEXT','day_units':'INTEGER','night_units':'INTEGER','confirmation_status':"TEXT NOT NULL DEFAULT 'planned'",'confirmed_at':'TEXT','confirmation_source':'TEXT','transport_service':"TEXT NOT NULL DEFAULT 'none'",'transport_cents':'INTEGER NOT NULL DEFAULT 0','service_type':"TEXT NOT NULL DEFAULT 'hotel'"}}
   for table,columns in migrations.items():
    existing=[] if DATABASE_URL else [r['name'] for r in c.execute('PRAGMA table_info('+table+')')]
    for column,definition in columns.items():
@@ -74,7 +74,7 @@ def period_units(start,end,day_start='06:00',night_start='18:00'):
 def recalculate(c):
  settings=dict(c.execute('SELECT * FROM settings WHERE id=1').fetchone())
  for row in c.execute('SELECT stays.*,dogs.day_rate_cents AS dog_day, dogs.night_rate_cents AS dog_night FROM stays JOIN dogs ON dogs.id=stays.dog_id').fetchall():
-  r=dict(row);units=period_units(r['start'],r['end'],settings['day_start'],settings['night_start'])
+  r=dict(row);units=[1,0] if r['service_type']=='daycare' else period_units(r['start'],r['end'],settings['day_start'],settings['night_start'])
   c.execute('UPDATE stays SET day_units=?,night_units=?,day_rate_cents=?,night_rate_cents=? WHERE id=?',units+[r['day_rate_cents'] if r['day_rate_cents'] is not None else r['dog_day'],r['night_rate_cents'] if r['night_rate_cents'] is not None else r['dog_night'],r['id']])
 
 def cents(value):
@@ -102,6 +102,7 @@ def state(c):
   stay['status']='reserved' if local_now<start else 'departed' if local_now>=end else 'present'
   stay['nights']=(datetime.date.fromisoformat(stay['end'][:10])-datetime.date.fromisoformat(stay['start'][:10])).days
   stay['legacy_pricing']=stay.get('day_units') is None
+  stay['service_label']='Creche' if stay['service_type']=='daycare' else 'Hotel'
   stay['lodging_cents']=lodging_total(stay)
   stay['total_cents']=stay_total(stay)
   stay['transport_label']=TRANSPORT_LABELS[stay['transport_service']]
@@ -129,20 +130,21 @@ def storage_report(c):
   tables.append({'name':name,'total_bytes':None,'data_bytes':None,'index_bytes':None,'estimated_rows':count})
  return {'generated_at':generated,'engine':'SQLite','provider':'Computador local','used_bytes':used,'limit_bytes':None,'remaining_bytes':None,'used_percent':None,'tables':tables,'measurement':'Tamanho do arquivo SQLite e WAL','note':'Ambiente local: não usa a cota da Neon. O espaço disponível do plano de nuvem não se aplica a este banco.'}
 
-def finance_selection(data,date_from=None,date_to=None,date_field='start',owner=None,stay_id=None,dog_id=None,payment_filter='all',flow='confirmed'):
+def finance_selection(data,date_from=None,date_to=None,date_field='start',owner=None,stay_id=None,dog_id=None,payment_filter='all',flow='confirmed',service_type=None):
  if date_field not in ('start','end'): raise ValueError('Referência de data inválida.')
  if bool(date_from)!=bool(date_to): raise ValueError('Informe início e fim do período.')
  if date_from:
   first=datetime.date.fromisoformat(date_from);last=datetime.date.fromisoformat(date_to)
   if first.isoformat()!=date_from or last.isoformat()!=date_to or first>last: raise ValueError('Período inválido.')
+ if service_type not in (None,'','hotel','daycare'): raise ValueError('Tipo de serviço inválido.')
  if flow not in ('confirmed','planned') or payment_filter not in ('all','due','paid'): raise ValueError('Filtro financeiro inválido.')
- stays=[s for s in data['stays'] if s.get('confirmation_status','confirmed')==flow and (dog_id is None or s['dog_id']==dog_id) and (payment_filter=='all' or (s['due_cents']>0 if payment_filter=='due' else s['payment_status']=='paid')) and (not date_from or date_from<=s[date_field][:10]<=date_to) and (not owner or s['owner']==owner) and (stay_id is None or s['id']==stay_id)]
+ stays=[s for s in data['stays'] if (not service_type or s['service_type']==service_type) and s.get('confirmation_status','confirmed')==flow and (dog_id is None or s['dog_id']==dog_id) and (payment_filter=='all' or (s['due_cents']>0 if payment_filter=='due' else s['payment_status']=='paid')) and (not date_from or date_from<=s[date_field][:10]<=date_to) and (not owner or s['owner']==owner) and (stay_id is None or s['id']==stay_id)]
  ids={s['id'] for s in stays}
  return {**data,'selection':{'date_from':date_from,'date_to':date_to,'flow':flow},'stays':stays,'payments':[p for p in data['payments'] if p['stay_id'] in ids],'finance':{key:sum(s.get(key,0) for s in stays) for key in ('total_cents','paid_cents','due_cents','credit_cents')}}
 
 def query_selection(data,query):
  value=lambda key,default=None:query.get(key,[default])[0]
- return finance_selection(data,value('date_from'),value('date_to'),value('date_field','start'),value('owner'),int(value('stay_id')) if value('stay_id') else None,int(value('dog_id')) if value('dog_id') else None,value('payment_filter','all'),value('flow','confirmed'))
+ return finance_selection(data,value('date_from'),value('date_to'),value('date_field','start'),value('owner'),int(value('stay_id')) if value('stay_id') else None,int(value('dog_id')) if value('dog_id') else None,value('payment_filter','all'),value('flow','confirmed'),value('service_type'))
 
 def export_excel(data,dog_id=None):
  from openpyxl import Workbook
@@ -154,7 +156,7 @@ def export_excel(data,dog_id=None):
  groups=[]
  for dog in data['dogs']:
   rows=[s for s in stays if s['dog_id']==dog['id']]
-  if rows: groups.append([dog['owner'],dog['name'],sum(s['total_cents'] for s in rows)/100,sum(s['paid_cents'] for s in rows)/100,sum(s['due_cents'] for s in rows)/100,sum(s['credit_cents'] for s in rows)/100])
+  if rows: groups.append([dog['owner'],dog['name'],sum(s['total_cents'] for s in rows)/100,sum(s['paid_cents'] for s in rows)/100,sum(s['due_cents'] for s in rows)/100,sum(s['credit_cents'] for s in rows)/100,sum(s['lodging_cents'] for s in rows)/100,sum(s['transport_cents'] for s in rows)/100])
  def sheet(name,headers,rows,money_cols):
   ws=wb.create_sheet(name);ws.append(headers)
   for row in rows:
@@ -168,11 +170,11 @@ def export_excel(data,dog_id=None):
   for col in money_cols:
    for row in range(2,ws.max_row+1):ws.cell(row,col).number_format='"R$" #,##0.00'
   return ws
- summary=sheet('Clientes e cães',['Cliente','Cão','Valor das estadias','Pago','A receber','Pago a maior'],groups,[3,4,5,6])
- summary.append(['TOTAL DO FILTRO','',sum(r[2] for r in groups),sum(r[3] for r in groups),sum(r[4] for r in groups),sum(r[5] for r in groups)])
+ summary=sheet('Clientes e cães',['Cliente','Cão','Valor das estadias','Pago','A receber','Pago a maior','Diárias','Transporte'],groups,[3,4,5,6,7,8])
+ summary.append(['TOTAL DO FILTRO','',sum(r[2] for r in groups),sum(r[3] for r in groups),sum(r[4] for r in groups),sum(r[5] for r in groups),sum(r[6] for r in groups),sum(r[7] for r in groups)])
  for c in summary[summary.max_row]:c.font=Font(bold=True)
- for i in [3,4,5,6]:summary.cell(summary.max_row,i).number_format='"R$" #,##0.00'
- sheet('Estadias',['ID','Cliente','Cão','Entrada','Saída','Dias','Noites','Valor do dia','Valor da noite','Total','Pago','Saldo','Pagamento','Evento','Confirmação','Serviço de transporte','Valor do transporte','Hospedagem'],[[s['id'],s['owner'],s['name'],s['start'],s['end'],s['day_units'] if not s['legacy_pricing'] else 0,s['night_units'] if not s['legacy_pricing'] else s['nights'],(s['day_rate_cents'] or 0)/100,(s['night_rate_cents'] if not s['legacy_pricing'] else s['rate_cents'])/100,s['total_cents']/100,s['paid_cents']/100,s['due_cents']/100,{'paid':'Pago','partial':'Parcial','unpaid':'Em aberto'}[s['payment_status']],s['event_name'] or '',s.get('confirmation_status','confirmed'),s.get('transport_label','Sem transporte'),s.get('transport_cents',0)/100,s.get('lodging_cents',s['total_cents'])/100] for s in stays],[8,9,10,11,12,17,18])
+ for i in [3,4,5,6,7,8]:summary.cell(summary.max_row,i).number_format='"R$" #,##0.00'
+ sheet('Estadias',['ID','Cliente','Cão','Entrada','Saída','Dias','Noites','Valor do dia','Valor da noite','Total','Pago','Saldo','Pagamento','Evento','Confirmação','Serviço de transporte','Valor do transporte','Hospedagem','Tipo de serviço'],[[s['id'],s['owner'],s['name'],s['start'],s['end'],s['day_units'] if not s['legacy_pricing'] else 0,s['night_units'] if not s['legacy_pricing'] else s['nights'],(s['day_rate_cents'] or 0)/100,(s['night_rate_cents'] if not s['legacy_pricing'] else s['rate_cents'])/100,s['total_cents']/100,s['paid_cents']/100,s['due_cents']/100,{'paid':'Pago','partial':'Parcial','unpaid':'Em aberto'}[s['payment_status']],s['event_name'] or '',s.get('confirmation_status','confirmed'),s.get('transport_label','Sem transporte'),s.get('transport_cents',0)/100,s.get('lodging_cents',s['total_cents'])/100,s['service_label']] for s in stays],[8,9,10,11,12,17,18])
  sheet('Recebimentos',['ID','Estadia','Cliente','Cão','Data','Valor recebido','Forma','Observações'],[[p['id'],p['stay_id'],ids[p['stay_id']]['owner'],ids[p['stay_id']]['name'],p['paid_on'],p['amount_cents']/100,p['method'],p['note'] or ''] for p in data['payments'] if p['stay_id'] in ids],[6])
  selection=data.get('selection',{});first=selection.get('date_from');last=selection.get('date_to')
  within=lambda day:not first or first<=day<=last
@@ -365,20 +367,25 @@ class Handler(SimpleHTTPRequestHandler):
       current=c.execute('SELECT * FROM stays WHERE id=?'+(' FOR UPDATE' if DATABASE_URL else ''),(d['id'],)).fetchone()
       if not current: raise ValueError('Estadia não encontrada.')
       if int(current['dog_id'])!=int(d['dog_id']): raise ValueError('Não é possível trocar o cão de uma estadia.')
+     service_type=str(d.get('service_type',current['service_type'] if current else 'hotel'))
+     if service_type not in ('hotel','daycare'): raise ValueError('Tipo de serviço inválido.')
+     if current and service_type!=current['service_type']: raise ValueError('Não é possível trocar o tipo de serviço de um registro existente.')
+     if service_type=='daycare' and start.date()!=end.date(): raise ValueError('A creche deve ter entrada e saída na mesma data.')
      for other in c.execute('SELECT * FROM stays WHERE dog_id=?',(d['dog_id'],)):
       if other['confirmation_status']=='cancelled' or (current and other['id']==current['id']): continue
       if datetime.datetime.fromisoformat(other['start'])<end and datetime.datetime.fromisoformat(other['end'])>start: raise ValueError('Este cão já tem uma estadia no período.')
      day=cents(d['day_rate'] or '70') if 'day_rate' in d else (current['day_rate_cents'] if current and current['day_rate_cents'] is not None else dog['day_rate_cents'])
      night=cents(d['night_rate'] or '70') if 'night_rate' in d else (current['night_rate_cents'] if current and current['night_rate_cents'] is not None else dog['night_rate_cents'])
      settings=c.execute('SELECT day_start,night_start FROM settings WHERE id=1').fetchone()
-     units=period_units(start,end,settings['day_start'],settings['night_start'])
+     units=[1,0] if service_type=='daycare' else period_units(start,end,settings['day_start'],settings['night_start'])
+     if service_type=='daycare': night=0
      transport=str(d.get('transport_service',current['transport_service'] if current else 'none'))
      if transport not in TRANSPORT_LABELS: raise ValueError('Selecione um serviço de transporte válido.')
      transport_cents=cents(d.get('transport_amount') or '0') if 'transport_amount' in d else (current['transport_cents'] if current else 0)
      if transport=='none': transport_cents=0
-     values=[start.isoformat(timespec='minutes'),end.isoformat(timespec='minutes'),day,night,str(d.get('event_name','')).strip()]+units+[transport,transport_cents]
-     if current: c.execute('UPDATE stays SET start=?,end=?,day_rate_cents=?,night_rate_cents=?,event_name=?,day_units=?,night_units=?,transport_service=?,transport_cents=? WHERE id=?',values+[current['id']])
-     else: c.execute('INSERT INTO stays(start,end,day_rate_cents,night_rate_cents,event_name,day_units,night_units,transport_service,transport_cents,dog_id,rate_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?)',values+[dog['id'],night])
+     values=[start.isoformat(timespec='minutes'),end.isoformat(timespec='minutes'),day,night,str(d.get('event_name','')).strip()]+units+[transport,transport_cents,service_type]
+     if current: c.execute('UPDATE stays SET start=?,end=?,day_rate_cents=?,night_rate_cents=?,event_name=?,day_units=?,night_units=?,transport_service=?,transport_cents=?,service_type=? WHERE id=?',values+[current['id']])
+     else: c.execute('INSERT INTO stays(start,end,day_rate_cents,night_rate_cents,event_name,day_units,night_units,transport_service,transport_cents,service_type,dog_id,rate_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',values+[dog['id'],night])
     elif self.path=='/api/stays/confirmation':
      stay=c.execute('SELECT * FROM stays WHERE id=?'+(' FOR UPDATE' if DATABASE_URL else ''),(int(d['id']),)).fetchone()
      if not stay: raise ValueError('Estadia não encontrada.')
