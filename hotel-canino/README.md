@@ -155,6 +155,14 @@ O mesmo relatório para o tutor também pode ser baixado em Excel (.xlsx), pelo 
 
 ## Confirmação e financeiro (14/12/2026)
 
+### Transporte e atualização dos cadastros (16/12/2026)
+
+Ao criar ou editar uma estadia, selecione **Sem transporte**, **Buscar no tutor**, **Levar ao tutor** ou **Leva e traz** e informe o valor total do serviço. O preço do transporte é cobrado uma vez por estadia e somado à hospedagem. Não há preço de transporte predefinido. Os relatórios PDF/Excel discriminam o serviço, seu valor e a hospedagem; o financeiro e as baixas usam o total combinado. Remover o serviço zera sua cobrança e recalcula saldo ou crédito, preservando pagamentos anteriores. Estadias antigas começam sem transporte e sem cobrança adicional.
+
+A lista de cães e tutores é atualizada sem cache ao abrir o formulário da estadia e ao retornar à aba do navegador. Respostas antigas não sobrescrevem uma consulta mais recente. As estadias consultam o nome atual no cadastro do cão; mudar o tutor atualiza também as listagens e relatórios vinculados, sem copiar o nome antigo para a estadia.
+
+Campos da API de estadias: `transport_service` (`none`, `pickup`, `dropoff`, `round_trip`) e `transport_amount` (valor total em reais). Edições que omitem esses campos preservam o serviço existente; escolher `none` zera o valor. Backups incluem automaticamente os novos campos. Teste de integração: `python tests/test_transport_owner.py`.
+
 As estadias existentes na primeira atualização são migradas uma única vez para **Confirmadas**, preservando preços e pagamentos. Novas estadias começam **Planejadas** e aparecem apenas na previsão. Na Operação, revise o período e clique em **Confirmar estadia** para incluir a cobrança nas contas a receber. **Não realizada** cancela a previsão. É possível reabrir o planejamento quando não há pagamentos; estadias pagas permanecem confirmadas. Editar datas e preços conserva a confirmação e os recebimentos, recalculando saldo ou crédito.
 
 No financeiro há um único conjunto de filtros para toda a página: período, referência de entrada/saída, planejadas/confirmadas, tutor, cão, estadia e situação do pagamento. Os mesmos critérios valem para totais, agrupamentos, histórico, relatório PDF/Excel para o tutor e Excel financeiro. O padrão é o ano atual, confirmadas e **Em aberto / parciais**. Para consultar quitadas, selecione **Pagas** ou **Todas as situações**. Trocar o período preserva tutor e cão, limpando somente a estadia. As quantias das estadias são integrais, sem rateio entre meses.
